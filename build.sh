@@ -40,6 +40,9 @@ if [ "$install" = true ]; then
     done
     rm -rf "$target"
     ditto "$app" "$target"
+    # Re-register the replaced bundle, so Launch Services and the Apps view pick up its icon.
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+        -f "$target"
     open "$target"
     echo "installed $target"
 fi
