@@ -25,7 +25,7 @@ open build/DisplayBar.app
 
 ## Inputs
 
-The app writes MCCS VCP `0x60`: DisplayPort `15`, USB-C `16`, HDMI 1 `17`, HDMI 2 `18`. In the **Ingång** submenu, choose this Mac's input. On first launch the app takes the current input as this Mac's input.
+The app writes MCCS VCP `0x60`: DisplayPort `15`, USB-C `16`, HDMI 1 `17`, HDMI 2 `18`. Under **Inställningar** in the menu, choose this Mac's input. On first launch the app takes the current input as this Mac's input.
 
 ## The other Mac
 
@@ -33,11 +33,11 @@ A monitor cannot report what is connected to its other inputs, so the Macs find 
 
 The menu shows the other Mac only while a Mac with the same display identity is found. Its name and input come from that Mac. macOS asks once for permission to use the local network; without it, the menu shows only this Mac.
 
-DDC reports the active input on every input, so a Mac that starts for the first time while the monitor shows the other Mac guesses the other Mac's input. When another Mac on the same display already claims a guessed input, this Mac stops advertising and syncing, and the menu asks you to pick its input under **Ingång**. An input you pick is never overridden.
+DDC reports the active input on every input, so a Mac that starts for the first time while the monitor shows the other Mac guesses the other Mac's input. When another Mac on the same display already claims a guessed input, this Mac stops advertising and syncing, and the menu asks you to pick its input under **Inställningar**. An input you pick is never overridden.
 
 ## Brightness sync
 
-With **Följ MacBookens ljusstyrka** checked in the menu, the app reads the built-in brightness four times a second and maps it through a curve. The default curve is `level^1.6`, an estimate of how the built-in slider relates to the monitor's scale. Dragging the brightness slider while following stores a point at the current built-in level, so the curve learns your preference. Between points the curve runs straight; beyond them it scales the default curve. **Återställ ljusstyrkekurvan** in the menu clears the points.
+With **Följ MacBooken** checked in the menu, the app reads the built-in brightness four times a second and maps it through a curve. The default curve is `level^1.6`, an estimate of how the built-in slider relates to the monitor's scale. Dragging the brightness slider while following stores a point at the current built-in level, so the curve learns your preference. Between points the curve runs straight; beyond them it scales the default curve. **Återställ ljusstyrkekurvan** under **Inställningar** clears the points.
 
 Large changes ease out over a few DDC writes, each covering half the remaining distance. Sync only writes while the monitor shows this Mac, so two Macs running the app do not fight over the monitor.
 

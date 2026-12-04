@@ -36,13 +36,13 @@ final class Controller {
 
     /// True when this Mac's input was guessed and another Mac on the same display claims it.
     /// DDC reports the active input from every input, so a Mac that starts while the display
-    /// shows the other Mac guesses the other Mac's input. Until the user picks under Ingång,
+    /// shows the other Mac guesses the other Mac's input. Until the user picks under Inställningar,
     /// this Mac neither advertises nor syncs.
     private(set) var needsInputChoice = false
 
     /// A line for the menu about a problem the user can act on.
     var notice: String? {
-        status ?? (needsInputChoice ? "Välj den här Macens ingång under Ingång." : nil)
+        status ?? (needsInputChoice ? "Välj den här Macens ingång under Inställningar." : nil)
     }
 
     /// The other Mac connected to the same display, found on the local network.

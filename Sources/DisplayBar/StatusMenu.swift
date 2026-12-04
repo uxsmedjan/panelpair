@@ -2,28 +2,29 @@ import AppKit
 import SwiftUI
 
 /// The menu bar extra. The HIG asks for a menu, not a popover, when a menu bar extra is clicked,
-/// so this is a native menu like the system's Sound and Display menus: a brightness slider,
-/// a follow toggle, the Macs as a checked group, and settings below. The other Mac appears
-/// only while it is found on the local network with the same display.
+/// so this is a native menu in the style of the system's Sound and Display menus, kept to the
+/// essentials: the brightness slider, Follow, the Macs, one Settings submenu and Quit.
+/// The other Mac appears only while it is found on the local network with the same display.
 @MainActor
 final class StatusMenu: NSObject, NSMenuDelegate {
     private let controller: Controller
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let menu = NSMenu()
 
-    private let headerItem = NSMenuItem.sectionHeader(title: "")
+    private let noticeItem = NSMenuItem()
+    private let noDisplayItem = NSMenuItem(title: "Ingen extern skärm hittades", action: nil, keyEquivalent: "")
     private let sliderItem = NSMenuItem()
-    private let followItem = NSMenuItem(title: "Följ MacBookens ljusstyrka", action: nil, keyEquivalent: "")
-    private let showSeparator = NSMenuItem.separator()
-    private let showHeader = NSMenuItem.sectionHeader(title: "Visa")
+    private let followItem = NSMenuItem(title: "Följ MacBooken", action: nil, keyEquivalent: "")
+    private let macSeparator = NSMenuItem.separator()
     private let thisMacItem = NSMenuItem()
     private let otherMacItem = NSMenuItem()
-    private let inputsItem = NSMenuItem(title: "Ingång", action: nil, keyEquivalent: "")
-    private let inputsMenu = NSMenu()
-    private let thisInputHeader = NSMenuItem.sectionHeader(title: "")
-    private var thisInputItems: [NSMenuItem] = []
+
+    private let settingsItem = NSMenuItem(title: "Inställningar", action: nil, keyEquivalent: "")
+    private let settingsMenu = NSMenu()
+    private let settingsHeader = NSMenuItem.sectionHeader(title: "")
+    private let inputHeader = NSMenuItem.sectionHeader(title: "Den här Macens ingång")
+    private var inputItems: [NSMenuItem] = []
     private let resetCurveItem = NSMenuItem(title: "Återställ ljusstyrkekurvan", action: nil, keyEquivalent: "")
-    private let statusLineItem = NSMenuItem()
 
     init(controller: Controller) {
         self.controller = controller
@@ -43,12 +44,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         update()
     }
 
-    /// Ends a slider drag whose end the slider never reported, so sync cannot stay paused.
-    func menuDidClose(_ menu: NSMenu) {
-        guard menu === self.menu else { return }
-        controller.endBrightnessDrag()
-    }
-
     func menuWillOpen(_ menu: NSMenu) {
         guard menu === self.menu else { return }
         // Show cached state at once, then the display's current values once DDC answers.
@@ -58,14 +53,27 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
     }
 
+    /// Ends a slider drag whose end the slider never reported, so sync cannot stay paused.
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === self.menu else { return }
+        controller.endBrightnessDrag()
+    }
+
     // MARK: - Building
 
     private func buildMenu() {
         menu.autoenablesItems = false
-        inputsMenu.autoenablesItems = false
+        settingsMenu.autoenablesItems = false
 
+        noticeItem.isEnabled = false
+        noticeItem.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Varning")
+        noDisplayItem.isEnabled = false
+
+        // The menu widens to its longest item. A width-resizable view lets the menu stretch the
+        // row to that width, so the slider sits centered with equal margins on both sides.
         let row = NSHostingView(rootView: BrightnessRow(controller: controller))
         row.frame = NSRect(origin: .zero, size: row.fittingSize)
+        row.autoresizingMask = [.width]
         sliderItem.view = row
 
         followItem.target = self
@@ -78,41 +86,40 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             item.action = action
         }
 
-        thisInputItems = InputSource.allCases.map { source in
-            let item = NSMenuItem(title: source.label, action: #selector(chooseThisInput), keyEquivalent: "")
+        inputItems = InputSource.allCases.map { source in
+            let item = NSMenuItem(title: source.label, action: #selector(chooseInput), keyEquivalent: "")
             item.tag = source.rawValue
             item.target = self
             return item
         }
-        inputsMenu.items = [thisInputHeader] + thisInputItems
-        inputsItem.submenu = inputsMenu
-
         resetCurveItem.target = self
         resetCurveItem.action = #selector(resetCurve)
-        statusLineItem.isEnabled = false
-        statusLineItem.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Varning")
+        settingsMenu.items = [settingsHeader, inputHeader] + inputItems + [.separator(), resetCurveItem]
+        settingsItem.submenu = settingsMenu
 
         let quitItem = NSMenuItem(title: "Avsluta DisplayBar", action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
 
         menu.items = [
-            headerItem, sliderItem, followItem,
-            showSeparator, showHeader, thisMacItem, otherMacItem,
-            .separator(), inputsItem, resetCurveItem, statusLineItem,
-            .separator(), quitItem,
+            noticeItem, noDisplayItem, sliderItem, followItem,
+            macSeparator, thisMacItem, otherMacItem,
+            .separator(), settingsItem, quitItem,
         ]
     }
 
     /// Copies the controller's state into the menu. Safe while the menu is open.
     private func update() {
         let hasDisplay = controller.displayName != nil
-        headerItem.title = controller.displayName ?? "Ingen extern skärm hittades"
-        for item in [sliderItem, followItem, showSeparator, showHeader, thisMacItem, otherMacItem] {
+        let peer = controller.peer
+
+        noticeItem.title = controller.notice ?? ""
+        noticeItem.isHidden = controller.notice == nil
+        noDisplayItem.isHidden = hasDisplay
+        for item in [sliderItem, followItem, macSeparator, thisMacItem] {
             item.isHidden = !hasDisplay
         }
         followItem.state = controller.follow ? .on : .off
 
-        let peer = controller.peer
         thisMacItem.title = controller.thisName
         thisMacItem.toolTip = controller.thisInput.label
         thisMacItem.state = controller.shownSide == .thisMac ? .on : .off
@@ -123,12 +130,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         otherMacItem.toolTip = peer.flatMap { InputSource(rawValue: $0.input)?.label }
         otherMacItem.state = controller.shownSide == .otherMac ? .on : .off
 
-        thisInputHeader.title = controller.thisName
-        for item in thisInputItems { item.state = item.tag == controller.thisInput.rawValue ? .on : .off }
-
+        settingsHeader.title = controller.displayName ?? "DisplayBar"
+        for item in inputItems { item.state = item.tag == controller.thisInput.rawValue ? .on : .off }
         resetCurveItem.isEnabled = controller.hasLearnedCurve
-        statusLineItem.title = controller.notice ?? ""
-        statusLineItem.isHidden = controller.notice == nil
     }
 
     // MARK: - Actions
@@ -145,7 +149,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         controller.show(.otherMac)
     }
 
-    @objc private func chooseThisInput(_ item: NSMenuItem) {
+    @objc private func chooseInput(_ item: NSMenuItem) {
         if let source = InputSource(rawValue: item.tag) { controller.chooseThisInput(source) }
     }
 
@@ -179,7 +183,7 @@ struct BrightnessRow: View {
         .labelsHidden()
         .help("Ljusstyrka \(Int((controller.brightness * 100).rounded())) %")
         .padding(.horizontal, 14)
-        .padding(.vertical, 4)
-        .frame(width: 260)
+        .padding(.vertical, 6)
+        .frame(minWidth: 240, maxWidth: .infinity)
     }
 }
