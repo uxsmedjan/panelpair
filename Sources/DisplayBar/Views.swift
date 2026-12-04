@@ -26,6 +26,9 @@ struct PanelView: View {
         }
         .padding(12)
         .frame(width: 260)
+        // The panel gives its first control focus when it opens, and the system focus ring
+        // then frames the first switch segment. Keyboard control still works without it.
+        .focusEffectDisabled()
         .task { await controller.refresh() }
     }
 
