@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 @main
 enum Main {
@@ -7,18 +6,22 @@ enum Main {
         if CommandLine.arguments.contains("--probe") {
             Probe.run()
         }
-        DisplayBarApp.main()
+        MainActor.assumeIsolated {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            let delegate = AppDelegate()
+            app.delegate = delegate
+            withExtendedLifetime(delegate) { app.run() }
+        }
     }
 }
 
-struct DisplayBarApp: App {
-    @State private var controller = Controller()
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusMenu: StatusMenu?
 
-    var body: some Scene {
-        MenuBarExtra("DisplayBar", systemImage: "display") {
-            PanelView(controller: controller)
-        }
-        .menuBarExtraStyle(.window)
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusMenu = StatusMenu(controller: Controller())
     }
 }
 
@@ -31,6 +34,7 @@ enum Probe {
                 exit(1)
             }
             print("display: \(display.name)")
+            print("identity: \(display.identity ?? "unavailable")")
             for (label, code) in [("luminance", VCP.luminance), ("contrast", .contrast), ("input", .input)] {
                 if let value = await display.read(code) {
                     print("\(label): \(value.current) / max \(value.max)")

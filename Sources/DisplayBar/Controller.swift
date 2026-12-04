@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 import SystemConfiguration
 
@@ -29,44 +29,49 @@ enum Side: Hashable {
 @Observable
 final class Controller {
     private(set) var displayName: String?
-    /// Brightness shown in the panel, as a fraction of the display's maximum.
+    /// Brightness shown in the menu, as a fraction of the display's maximum.
     private(set) var brightness: Double = 0
     private(set) var currentInput: Int?
     private(set) var status: String?
+
+    /// True when this Mac's input was guessed and another Mac on the same display claims it.
+    /// DDC reports the active input from every input, so a Mac that starts while the display
+    /// shows the other Mac guesses the other Mac's input. Until the user picks under Ingång,
+    /// this Mac neither advertises nor syncs.
+    private(set) var needsInputChoice = false
+
+    /// A line for the menu about a problem the user can act on.
+    var notice: String? {
+        status ?? (needsInputChoice ? "Välj den här Macens ingång under Ingång." : nil)
+    }
+
+    /// The other Mac connected to the same display, found on the local network.
+    /// Nil while no such Mac runs DisplayBar, and then the menu shows only this Mac.
+    private(set) var peer: Peer?
 
     var follow: Bool {
         didSet {
             defaults.set(follow, forKey: Keys.follow)
             lastSynced = nil
+            if isRunning { updateAppNap() }
         }
     }
 
     var thisInput: InputSource {
-        didSet { defaults.set(thisInput.rawValue, forKey: Keys.thisInput) }
-    }
-
-    var otherInput: InputSource {
-        didSet { defaults.set(otherInput.rawValue, forKey: Keys.otherInput) }
+        didSet {
+            defaults.set(thisInput.rawValue, forKey: Keys.thisInput)
+            advertise()
+        }
     }
 
     /// This Mac's name from System Settings > General > About.
     let thisName = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Den här Macen"
 
-    /// The other Mac's name, set by the user, since this Mac cannot see the other one.
-    var otherName: String {
-        didSet { defaults.set(otherName, forKey: Keys.otherName) }
-    }
-
-    /// Sets the other Mac's name. An empty name restores the default.
-    func renameOther(to name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        otherName = trimmed.isEmpty ? Self.defaultOtherName : trimmed
-    }
-
-    private static let defaultOtherName = "Andra Macen"
-
-    var shownSide: Side {
-        currentInput != thisInput.rawValue && currentInput == otherInput.rawValue ? .otherMac : .thisMac
+    /// Which Mac the display shows, or nil when it shows an input neither Mac uses.
+    var shownSide: Side? {
+        if currentInput == thisInput.rawValue { return .thisMac }
+        if let peer, currentInput == peer.input { return .otherMac }
+        return nil
     }
 
     var hasLearnedCurve: Bool { !curve.isEmpty }
@@ -76,7 +81,15 @@ final class Controller {
     }
 
     @ObservationIgnored private let defaults = UserDefaults.standard
+    /// True while `thisInput` is a first-run guess rather than the user's choice.
+    @ObservationIgnored private var inputGuessed: Bool {
+        get { defaults.bool(forKey: Keys.thisInputGuessed) }
+        set { defaults.set(newValue, forKey: Keys.thisInputGuessed) }
+    }
     @ObservationIgnored private var display: DDCDisplay?
+    @ObservationIgnored private var displayIdentity: String?
+    @ObservationIgnored private var discovery: PeerDiscovery?
+    @ObservationIgnored private var peers: [Peer] = []
     @ObservationIgnored private var maxLevel = 100
     @ObservationIgnored private var deviceLevel: Int?
     @ObservationIgnored private var targetLevel: Int?
@@ -87,22 +100,27 @@ final class Controller {
     @ObservationIgnored private var nextInputCheck = Date.distantPast
     @ObservationIgnored private var lastInputRead = Date.distantPast
     @ObservationIgnored private var nextDiscovery = Date.distantPast
+    @ObservationIgnored private var isRunning = false
+    @ObservationIgnored private var napActivity: NSObjectProtocol?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     private enum Keys {
         static let follow = "follow"
         static let thisInput = "thisInput"
-        static let otherInput = "otherInput"
-        static let otherName = "otherName"
+        static let thisInputGuessed = "thisInputGuessed"
         static let curve = "curve"
+        static let instanceID = "instanceID"
     }
 
     init(autostart: Bool = true) {
         follow = defaults.bool(forKey: Keys.follow)
         thisInput = InputSource(rawValue: defaults.integer(forKey: Keys.thisInput)) ?? .usbC
-        otherInput = InputSource(rawValue: defaults.integer(forKey: Keys.otherInput)) ?? .displayPort
-        otherName = defaults.string(forKey: Keys.otherName) ?? Self.defaultOtherName
         curve = BrightnessCurve(storage: defaults.dictionary(forKey: Keys.curve) as? [String: Double] ?? [:])
         if autostart {
+            isRunning = true
+            updateAppNap()
+            observeSystemEvents()
+            startDiscovery()
             Task {
                 await refresh()
                 await runSyncLoop()
@@ -110,9 +128,99 @@ final class Controller {
         }
     }
 
-    /// Re-reads brightness and input from the display. Called at launch and whenever the panel opens.
+    // MARK: - System integration
+
+    /// While following, ask macOS not to nap the app. App Nap throttles the sync loop's timer:
+    /// measured, the display followed after about 1.8 s instead of 0.3 s once the app had idled.
+    /// The activity still allows idle system sleep and display sleep.
+    private func updateAppNap() {
+        if follow, napActivity == nil {
+            napActivity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep,
+                reason: "Följer MacBookens ljusstyrka"
+            )
+        } else if !follow, let activity = napActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            napActivity = nil
+        }
+    }
+
+    /// Finds the display again after the Mac or its screens wake, and after displays are
+    /// connected, disconnected or reconfigured. The old AV service handle may be stale by then.
+    private func observeSystemEvents() {
+        let workspace = NSWorkspace.shared.notificationCenter
+        let reconnect: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor in self?.reconnect() }
+        }
+        observers = [
+            workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: reconnect),
+            workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main, using: reconnect),
+            NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: reconnect
+            ),
+        ]
+    }
+
+    /// Drops the display handle and refreshes after a short pause, since a waking monitor
+    /// ignores DDC for a moment. Clearing `lastSynced` makes sync write the current level again.
+    private func reconnect() {
+        display = nil
+        nextDiscovery = .distantPast
+        nextInputCheck = .distantPast
+        lastSynced = nil
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            await refresh()
+        }
+    }
+
+    // MARK: - Other Mac
+
+    private func startDiscovery() {
+        let id = defaults.string(forKey: Keys.instanceID) ?? UUID().uuidString
+        defaults.set(id, forKey: Keys.instanceID)
+        let discovery = PeerDiscovery(instanceID: id)
+        discovery.onChange = { [weak self] peers in
+            self?.peers = peers
+            self?.updatePeer()
+        }
+        self.discovery = discovery
+    }
+
+    /// Advertises this Mac while it is connected to a display it can identify
+    /// and knows its own input.
+    private func advertise() {
+        guard isRunning else { return }
+        if let displayIdentity, !needsInputChoice {
+            discovery?.advertise(name: thisName, input: thisInput.rawValue, display: displayIdentity)
+        } else {
+            discovery?.stopAdvertising()
+        }
+    }
+
+    /// Picks the first Mac that reports the same display, and yields a guessed input it claims.
+    private func updatePeer() {
+        let match = peers.first { $0.display == displayIdentity }
+        if match != peer { peer = match }
+        let conflict = inputGuessed && match?.input == thisInput.rawValue
+        if conflict != needsInputChoice {
+            needsInputChoice = conflict
+            lastSynced = nil
+            advertise()
+        }
+    }
+
+    /// Sets this Mac's input from the menu. A choice by the user is never yielded.
+    func chooseThisInput(_ source: InputSource) {
+        inputGuessed = false
+        thisInput = source
+        updatePeer()
+        advertise()
+    }
+
+    /// Re-reads brightness and input from the display. Called at launch and whenever the menu opens.
     func refresh() async {
-        // A drag that never ended, for example when the panel closed mid-drag, must not block sync.
+        // A drag that never ended, for example when the menu closed mid-drag, must not block sync.
         isDragging = false
         guard let display = await connectedDisplay() else { return }
         guard let luminance = await display.read(.luminance) else { return fail() }
@@ -121,17 +229,21 @@ final class Controller {
         if targetLevel == nil, !isDragging {
             brightness = Double(luminance.current) / Double(maxLevel)
         }
+        // On first run, guess that the display shows this Mac. `updatePeer` takes the guess back
+        // if another Mac on the same display already claims that input.
         if await readInput(display),
            defaults.object(forKey: Keys.thisInput) == nil,
            let current = currentInput, let source = InputSource(rawValue: current) {
-            adoptAsThisInput(source)
+            inputGuessed = true
+            thisInput = source
+            updatePeer()
         }
         status = nil
     }
 
     // MARK: - Manual brightness
 
-    /// Called while the brightness pill is dragged. `value` is a fraction of the maximum.
+    /// Called while the brightness slider is dragged. `value` is a fraction of the maximum.
     func dragBrightness(to value: Double) {
         isDragging = true
         brightness = min(max(value, 0), 1)
@@ -139,7 +251,9 @@ final class Controller {
     }
 
     /// Called when a drag ends. While following, the chosen level teaches the curve.
+    /// The menu also calls it when it closes, in case the slider never reported the end.
     func endBrightnessDrag() {
+        guard isDragging else { return }
         isDragging = false
         guard follow, let level = BuiltInDisplay.brightness() else { return }
         curve.learn(level: level, value: brightness)
@@ -155,14 +269,14 @@ final class Controller {
 
     /// Switches the display's input to this Mac or the other Mac.
     func show(_ side: Side) {
-        let source = side == .thisMac ? thisInput : otherInput
+        guard let input = side == .thisMac ? thisInput.rawValue : peer?.input else { return }
         lastSynced = nil
         Task {
             guard let display = await connectedDisplay() else { return }
             // Leave `lastInputRead` alone: the first sync write after a switch must confirm the input,
             // because the display ignores DDC for a moment while it re-syncs.
-            if await display.write(.input, source.rawValue) {
-                currentInput = source.rawValue
+            if await display.write(.input, input) {
+                currentInput = input
                 status = nil
             } else {
                 fail()
@@ -230,7 +344,7 @@ final class Controller {
 
     /// Copies the built-in panel's brightness through the curve while the display shows this Mac.
     private func syncTick() async {
-        guard follow, !isDragging, let level = BuiltInDisplay.brightness() else { return }
+        guard follow, !isDragging, !needsInputChoice, let level = BuiltInDisplay.brightness() else { return }
         guard let display = await connectedDisplay(backingOff: true) else { return }
 
         // Notice within about 5 s when the other Mac takes or returns the display.
@@ -268,56 +382,31 @@ final class Controller {
         return true
     }
 
-    // MARK: - Setup and connection
-
-    /// On first run the display shows this Mac, so its current input is this Mac's.
-    /// The other Mac's default moves off that input so the two never match.
-    private func adoptAsThisInput(_ source: InputSource) {
-        thisInput = source
-        if otherInput == source {
-            otherInput = source == .displayPort ? .usbC : .displayPort
-        }
-    }
+    // MARK: - Connection
 
     /// Returns the display, searching for it if needed. The sync loop passes `backingOff`,
     /// so with no display attached it searches every 5 s instead of on every tick.
+    /// A search that finds no display stops the advertisement, since this Mac then shares no display.
     private func connectedDisplay(backingOff: Bool = false) async -> DDCDisplay? {
         if display == nil, !backingOff || Date.now >= nextDiscovery {
             display = await DDCDisplay.findExternal()
             if display == nil {
                 nextDiscovery = Date.now.addingTimeInterval(5)
             }
+            displayIdentity = display?.identity
+            advertise()
+            updatePeer()
         }
         displayName = display?.name
         return display
     }
 
     /// Drops the connection so the next call finds the display again, for example after a reconnect.
-    /// Forgetting the last sync value makes the next tick retry the write.
+    /// Forgetting the last sync value makes the next tick retry the write. The advertisement stays,
+    /// because a failed DDC call does not mean the display is gone.
     private func fail() {
         display = nil
         lastSynced = nil
         status = "Skärmen svarar inte. Kontrollera att DDC/CI är på."
     }
 }
-
-#if DEBUG
-extension Controller {
-    /// A controller in a fixed state with no DDC traffic, for offscreen render checks.
-    static func preview(
-        name: String?, brightness: Double, follow: Bool, input: Int, status: String? = nil,
-        otherName: String = "Andra Macen"
-    ) -> Controller {
-        let controller = Controller(autostart: false)
-        controller.displayName = name
-        controller.otherName = otherName
-        controller.brightness = brightness
-        controller.follow = follow
-        controller.thisInput = .usbC
-        controller.otherInput = .displayPort
-        controller.currentInput = input
-        controller.status = status
-        return controller
-    }
-}
-#endif

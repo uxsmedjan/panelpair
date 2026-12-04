@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import IOKit
 
@@ -12,14 +13,19 @@ enum VCP: UInt8 {
 /// All I/O runs on one serial queue, so a request and its reply never interleave with another command.
 final class DDCDisplay: @unchecked Sendable {
     let name: String
+    /// A short hash of the display's manufacturer and serial number, the same on every Mac
+    /// connected to it. Two Macs compare it to tell that they share a display, without
+    /// sending the serial number itself over the network.
+    let identity: String?
     private let service: CFTypeRef
     private let queue = DispatchQueue(label: "DisplayBar.ddc")
 
     private static let chipAddress: UInt32 = 0x37
     private static let hostAddress: UInt32 = 0x51
 
-    private init(name: String, service: CFTypeRef) {
+    private init(name: String, identity: String?, service: CFTypeRef) {
         self.name = name
+        self.identity = identity
         self.service = service
     }
 
@@ -46,19 +52,23 @@ final class DDCDisplay: @unchecked Sendable {
 
         var candidates: [DDCDisplay] = []
         var framebufferName: String?
+        var framebufferIdentity: String?
         while true {
             let entry = IOIteratorNext(iterator)
             if entry == 0 { break }
             defer { IOObjectRelease(entry) }
             if IOObjectConformsTo(entry, "IOMobileFramebuffer") != 0 {
                 framebufferName = productName(of: entry)
+                framebufferIdentity = identity(of: entry)
                 continue
             }
             guard registryName(of: entry) == "DCPAVServiceProxy",
                   property(entry, "Location") as? String == "External",
                   let service = create(kCFAllocatorDefault, entry)?.takeRetainedValue()
             else { continue }
-            candidates.append(DDCDisplay(name: framebufferName ?? "Extern skärm", service: service))
+            candidates.append(DDCDisplay(
+                name: framebufferName ?? "Extern skärm", identity: framebufferIdentity, service: service
+            ))
         }
         return candidates
     }
@@ -134,10 +144,24 @@ final class DDCDisplay: @unchecked Sendable {
         IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
     }
 
-    private static func productName(of entry: io_registry_entry_t) -> String? {
+    private static func productAttributes(of entry: io_registry_entry_t) -> [String: Any]? {
         let attributes = property(entry, "DisplayAttributes") as? [String: Any]
-        let product = attributes?["ProductAttributes"] as? [String: Any]
-        return product?["ProductName"] as? String
+        return attributes?["ProductAttributes"] as? [String: Any]
+    }
+
+    private static func productName(of entry: io_registry_entry_t) -> String? {
+        productAttributes(of: entry)?["ProductName"] as? String
+    }
+
+    /// Hashes manufacturer and serial number. The product ID is left out on purpose,
+    /// because some displays report a different EDID product ID on each input.
+    private static func identity(of entry: io_registry_entry_t) -> String? {
+        guard let product = productAttributes(of: entry) else { return nil }
+        let maker = (product["ManufacturerID"] ?? product["LegacyManufacturerID"]).map { "\($0)" } ?? ""
+        let alphanumeric = (product["AlphanumericSerialNumber"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        guard let serial = alphanumeric ?? product["SerialNumber"].map({ "\($0)" }) else { return nil }
+        let digest = SHA256.hash(data: Data("\(maker)|\(serial)".utf8))
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 }
 

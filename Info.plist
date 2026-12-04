@@ -18,5 +18,11 @@
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>DisplayBar hittar din andra Mac på det lokala nätverket, så att du kan växla skärmen mellan dem.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_displaybar._tcp</string>
+    </array>
 </dict>
 </plist>
