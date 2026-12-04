@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SystemConfiguration
 
 enum InputSource: Int, CaseIterable, Identifiable {
     case displayPort = 15
@@ -48,6 +49,22 @@ final class Controller {
         didSet { defaults.set(otherInput.rawValue, forKey: Keys.otherInput) }
     }
 
+    /// This Mac's name from System Settings > General > About.
+    let thisName = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Den här Macen"
+
+    /// The other Mac's name, set by the user, since this Mac cannot see the other one.
+    var otherName: String {
+        didSet { defaults.set(otherName, forKey: Keys.otherName) }
+    }
+
+    /// Sets the other Mac's name. An empty name restores the default.
+    func renameOther(to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        otherName = trimmed.isEmpty ? Self.defaultOtherName : trimmed
+    }
+
+    private static let defaultOtherName = "Andra Macen"
+
     var shownSide: Side {
         currentInput != thisInput.rawValue && currentInput == otherInput.rawValue ? .otherMac : .thisMac
     }
@@ -75,6 +92,7 @@ final class Controller {
         static let follow = "follow"
         static let thisInput = "thisInput"
         static let otherInput = "otherInput"
+        static let otherName = "otherName"
         static let curve = "curve"
     }
 
@@ -82,6 +100,7 @@ final class Controller {
         follow = defaults.bool(forKey: Keys.follow)
         thisInput = InputSource(rawValue: defaults.integer(forKey: Keys.thisInput)) ?? .usbC
         otherInput = InputSource(rawValue: defaults.integer(forKey: Keys.otherInput)) ?? .displayPort
+        otherName = defaults.string(forKey: Keys.otherName) ?? Self.defaultOtherName
         curve = BrightnessCurve(storage: defaults.dictionary(forKey: Keys.curve) as? [String: Double] ?? [:])
         if autostart {
             Task {
@@ -285,9 +304,13 @@ final class Controller {
 #if DEBUG
 extension Controller {
     /// A controller in a fixed state with no DDC traffic, for offscreen render checks.
-    static func preview(name: String?, brightness: Double, follow: Bool, input: Int, status: String? = nil) -> Controller {
+    static func preview(
+        name: String?, brightness: Double, follow: Bool, input: Int, status: String? = nil,
+        otherName: String = "Andra Macen"
+    ) -> Controller {
         let controller = Controller(autostart: false)
         controller.displayName = name
+        controller.otherName = otherName
         controller.brightness = brightness
         controller.follow = follow
         controller.thisInput = .usbC

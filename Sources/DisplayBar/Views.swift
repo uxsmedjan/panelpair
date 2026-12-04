@@ -25,7 +25,7 @@ struct PanelView: View {
             }
         }
         .padding(12)
-        .frame(width: 260)
+        .frame(width: 280)
         // The panel gives its first control focus when it opens, and the system focus ring
         // then frames the first switch segment. Keyboard control still works without it.
         .focusEffectDisabled()
@@ -47,7 +47,8 @@ struct PanelView: View {
     }
 }
 
-/// Two-segment switch between this Mac and the other Mac. The input names show as tooltips.
+/// Two-segment switch between this Mac and the other Mac, labeled with their names.
+/// Long names truncate; the full name and the input show as tooltips.
 struct InputSwitch: View {
     var controller: Controller
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -55,8 +56,8 @@ struct InputSwitch: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            segment(.thisMac, title: "Den här", fullTitle: "Den här Macen", input: controller.thisInput)
-            segment(.otherMac, title: "Andra", fullTitle: "Andra Macen", input: controller.otherInput)
+            segment(.thisMac, name: controller.thisName, input: controller.thisInput)
+            segment(.otherMac, name: controller.otherName, input: controller.otherInput)
         }
         .padding(3)
         .background(
@@ -66,7 +67,7 @@ struct InputSwitch: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: controller.shownSide)
     }
 
-    private func segment(_ side: Side, title: String, fullTitle: String, input: InputSource) -> some View {
+    private func segment(_ side: Side, name: String, input: InputSource) -> some View {
         let active = controller.shownSide == side
         return Button {
             controller.show(side)
@@ -75,10 +76,13 @@ struct InputSwitch: View {
                 Image(systemName: "laptopcomputer")
                     .font(.system(size: 13))
                     .foregroundStyle(active ? Color.primary : Color.secondary)
-                Text(title)
+                Text(name)
                     .font(.system(size: 12, weight: active ? .semibold : .regular))
                     .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
+            .padding(.horizontal, 6)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 7)
             .background {
@@ -92,8 +96,8 @@ struct InputSwitch: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(fullTitle) · \(input.label)")
-        .accessibilityLabel("Visa \(fullTitle.lowercased())")
+        .help("\(name) · \(input.label)")
+        .accessibilityLabel("Visa \(name)")
         .accessibilityValue(input.label)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -182,20 +186,28 @@ struct FollowButton: View {
     }
 }
 
-/// Gear menu with the input settings, curve reset and quit.
+/// Gear menu with the input settings, the other Mac's name, curve reset and quit.
 struct SettingsMenu: View {
     @Bindable var controller: Controller
 
     var body: some View {
         Menu {
-            Picker("Den här Macen", selection: $controller.thisInput) {
+            Picker(controller.thisName, selection: $controller.thisInput) {
                 ForEach(InputSource.allCases) { Text($0.label).tag($0) }
             }
             .pickerStyle(.menu)
-            Picker("Andra Macen", selection: $controller.otherInput) {
+            Picker(controller.otherName, selection: $controller.otherInput) {
                 ForEach(InputSource.allCases) { Text($0.label).tag($0) }
             }
             .pickerStyle(.menu)
+            Button("Byt namn på andra Macen…") {
+                // Let the menu close before the modal alert opens.
+                Task { @MainActor in
+                    if let name = askForName(current: controller.otherName) {
+                        controller.renameOther(to: name)
+                    }
+                }
+            }
             Divider()
             Button("Återställ ljusstyrkekurvan") { controller.resetCurve() }
                 .disabled(!controller.hasLearnedCurve)
@@ -210,4 +222,21 @@ struct SettingsMenu: View {
         .help("Inställningar")
         .accessibilityLabel("Inställningar")
     }
+}
+
+/// Asks for the other Mac's name in a small alert. Returns nil on cancel; an empty string restores the default.
+@MainActor
+private func askForName(current: String) -> String? {
+    let alert = NSAlert()
+    alert.messageText = "Andra Macens namn"
+    alert.informativeText = "Namnet visas i växeln. Lämna tomt för att återställa."
+    alert.addButton(withTitle: "Spara")
+    alert.addButton(withTitle: "Avbryt")
+    let field = NSTextField(string: current)
+    field.frame = NSRect(x: 0, y: 0, width: 220, height: 24)
+    alert.accessoryView = field
+    alert.window.initialFirstResponder = field
+    NSApp.activate()
+    guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+    return field.stringValue
 }
