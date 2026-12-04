@@ -19,6 +19,8 @@ It has no dependencies. DDC uses Apple's private `IOAVService` I2C functions on 
 open build/DisplayBar.app
 ```
 
+`./build.sh --install` also replaces `/Applications/DisplayBar.app` and restarts it. Use that path for a Login Item, since every build deletes `build/`.
+
 `build/DisplayBar.app/Contents/MacOS/DisplayBar --probe` prints the display name, brightness, contrast, input and built-in brightness without starting the UI.
 
 ## Inputs

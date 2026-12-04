@@ -1,7 +1,18 @@
 #!/bin/sh
 # Builds build/DisplayBar.app from the Swift package and signs it ad hoc.
+# With --install, also replaces /Applications/DisplayBar.app and restarts the app.
 set -eu
 cd "$(dirname "$0")"
+
+install=false
+case "${1:-}" in
+    --install) install=true ;;
+    "") ;;
+    *)
+        echo "usage: ./build.sh [--install]" >&2
+        exit 2
+        ;;
+esac
 
 swift build -c release
 binary="$(swift build -c release --show-bin-path)/DisplayBar"
@@ -13,3 +24,17 @@ cp "$binary" "$app/Contents/MacOS/DisplayBar"
 cp Info.plist "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 echo "$app"
+
+if [ "$install" = true ]; then
+    target=/Applications/DisplayBar.app
+    pkill -x DisplayBar || true
+    # Wait up to 5 s for the old instance to exit before replacing its bundle.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -x DisplayBar >/dev/null || break
+        sleep 0.5
+    done
+    rm -rf "$target"
+    ditto "$app" "$target"
+    open "$target"
+    echo "installed $target"
+fi
