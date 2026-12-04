@@ -23,6 +23,17 @@ open build/DisplayBar.app
 
 `build/DisplayBar.app/Contents/MacOS/DisplayBar --probe` prints the display name, display identity, brightness, contrast, input and built-in brightness without starting the UI.
 
+## Icons
+
+The menu bar glyph, a display whose left half is filled, is drawn in code (`Glyph.swift`) as a template image, so macOS tints it for light and dark menu bars and the selected state. The app icon is an Icon Composer document, `Resources/AppIcon.icon`, with the same motif as an SVG layer on the system blue gradient. `build.sh` compiles it with `actool` into `Assets.car`, from which macOS 26 and later pick the light, dark, tinted or clear rendition to match the system's icon style, plus `AppIcon.icns` for older systems. Preview a rendition with Icon Composer's `ictool`:
+
+```sh
+"/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" Resources/AppIcon.icon \
+    --export-image --output-file dark.png --platform macOS --rendition Dark --width 256 --height 256 --scale 2
+```
+
+The app has no Dock icon, since `LSUIElement` marks it as a menu bar app.
+
 ## Inputs
 
 The app writes MCCS VCP `0x60`: DisplayPort `15`, USB-C `16`, HDMI 1 `17`, HDMI 2 `18`. Under **Inställningar** in the menu, choose this Mac's input. On first launch the app takes the current input as this Mac's input.

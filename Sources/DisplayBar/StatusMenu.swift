@@ -30,7 +30,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         self.controller = controller
         super.init()
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "display", accessibilityDescription: "DisplayBar")
+            button.image = Glyph.menuBar
             button.toolTip = "DisplayBar"
         }
         buildMenu()

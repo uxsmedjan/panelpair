@@ -19,9 +19,14 @@ binary="$(swift build -c release --show-bin-path)/DisplayBar"
 
 app=build/DisplayBar.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/DisplayBar"
 cp Info.plist "$app/Contents/Info.plist"
+# Compile the Icon Composer document into Assets.car (light, dark, tinted and clear
+# renditions for macOS 26 and later) and AppIcon.icns for older systems.
+xcrun actool Resources/AppIcon.icon --compile "$app/Contents/Resources" --platform macosx \
+    --minimum-deployment-target 14.0 --app-icon AppIcon \
+    --output-partial-info-plist "$(mktemp)" >/dev/null
 codesign --force --sign - "$app"
 echo "$app"
 
