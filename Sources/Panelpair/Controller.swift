@@ -250,10 +250,11 @@ final class Controller {
         if targetLevel == nil, !isDragging {
             brightness = Double(luminance.current) / Double(maxLevel)
         }
+        // A failed read has already set the error line through `fail()`, so keep it.
+        guard await readInput(display) else { return }
         // On first run, guess that the display shows this Mac. `updatePeer` takes the guess back
         // if another Mac on the same display already claims that input.
-        if await readInput(display),
-           defaults.object(forKey: Keys.thisInput) == nil,
+        if defaults.object(forKey: Keys.thisInput) == nil,
            let current = currentInput, let source = InputSource(rawValue: current) {
             inputGuessed = true
             thisInput = source
