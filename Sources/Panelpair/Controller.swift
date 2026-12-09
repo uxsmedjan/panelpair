@@ -417,6 +417,11 @@ final class Controller {
                     next = max(Double(deviceHardware - 1 + scale.dimSteps), target)
                 }
             }
+            // A sync step that takes the hardware to 0 stops at the edge of the dimmed range,
+            // so the gamma glide starts at full signal instead of several levels below it.
+            if smoothTarget, let deviceHardware, deviceHardware > 0, scale.hardware(at: next) == 0 {
+                next = max(next, Double(scale.dimSteps))
+            }
             let hardware = scale.hardware(at: next)
             if hardware != deviceHardware {
                 if smoothTarget, !inputChecked {
