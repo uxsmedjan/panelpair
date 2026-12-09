@@ -117,6 +117,7 @@ final class Controller {
     @ObservationIgnored private var lastSynced: Double?
     @ObservationIgnored private var lastBuiltIn: Double?
     @ObservationIgnored private var fastPollingUntil = ContinuousClock.now
+    @ObservationIgnored private var isTicking = false
     @ObservationIgnored private var nextInputCheck = Date.distantPast
     @ObservationIgnored private var nextDiscovery = Date.distantPast
     @ObservationIgnored private var isRunning = false
@@ -150,6 +151,7 @@ final class Controller {
             isRunning = true
             updateAppNap()
             observeSystemEvents()
+            BuiltInDisplay.observeChanges { [weak self] in self?.builtInChanged() }
             updateDiscovery()
             Task {
                 await refresh()
@@ -195,11 +197,13 @@ final class Controller {
     /// ignores DDC for a moment. Clearing `lastSynced` makes sync write the current level again.
     /// macOS resets gamma tables after these events, and `refresh` dims the display again
     /// once it answers, so the dimming never lands on a display that Panelpair does not control.
+    /// Re-registers built-in brightness notifications in case the built-in display's ID changed.
     private func reconnect() {
         display = nil
         nextDiscovery = .distantPast
         nextInputCheck = .distantPast
         lastSynced = nil
+        BuiltInDisplay.observeChanges { [weak self] in self?.builtInChanged() }
         Task {
             try? await Task.sleep(for: .seconds(2))
             await refresh()
@@ -486,8 +490,16 @@ final class Controller {
 
     // MARK: - Brightness sync
 
+    /// Reacts at once to a DisplayServices brightness notification and runs a sync tick.
+    /// Polling in `runSyncLoop()` stays as a fallback when the private symbol is missing.
+    private func builtInChanged() {
+        fastPollingUntil = .now + .seconds(1)
+        Task { await syncTick() }
+    }
+
     /// Polls four times a second, and twenty times a second for a second after the built-in
-    /// brightness changes, so the display follows the brightness keys' animation closely.
+    /// brightness changes. Notifications make the display react at once, and this poll stays
+    /// as a fallback for when the private DisplayServices symbol is missing.
     private func runSyncLoop() async {
         while !Task.isCancelled {
             let fast = ContinuousClock.now < fastPollingUntil
@@ -498,6 +510,9 @@ final class Controller {
 
     /// Copies the built-in panel's brightness through the curve while the display shows this Mac.
     private func syncTick() async {
+        guard !isTicking else { return }
+        isTicking = true
+        defer { isTicking = false }
         guard follow, !isDragging, !needsInputChoice, let level = BuiltInDisplay.brightness() else { return }
         if level != lastBuiltIn {
             lastBuiltIn = level
