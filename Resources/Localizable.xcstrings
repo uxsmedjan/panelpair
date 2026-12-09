@@ -1,0 +1,136 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Brightness": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ljusstyrka"
+          }
+        }
+      }
+    },
+    "Brightness %lld%%": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ljusstyrka %lld %%"
+          }
+        }
+      }
+    },
+    "Choose this Mac's input under Settings.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Välj den här Macens ingång under Inställningar."
+          }
+        }
+      }
+    },
+    "External Display": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extern skärm"
+          }
+        }
+      }
+    },
+    "Follow MacBook": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Följ MacBooken"
+          }
+        }
+      }
+    },
+    "No External Display Found": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ingen extern skärm hittades"
+          }
+        }
+      }
+    },
+    "Quit Panelpair": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avsluta Panelpair"
+          }
+        }
+      }
+    },
+    "Reset Brightness Curve": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Återställ ljusstyrkekurvan"
+          }
+        }
+      }
+    },
+    "Settings": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inställningar"
+          }
+        }
+      }
+    },
+    "The display isn't responding. Check that DDC/CI is on.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skärmen svarar inte. Kontrollera att DDC/CI är på."
+          }
+        }
+      }
+    },
+    "This Mac": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Den här Macen"
+          }
+        }
+      }
+    },
+    "This Mac's Input": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Den här Macens ingång"
+          }
+        }
+      }
+    },
+    "Warning": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Varning"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

@@ -67,7 +67,7 @@ final class DDCDisplay: @unchecked Sendable {
                   let service = create(kCFAllocatorDefault, entry)?.takeRetainedValue()
             else { continue }
             candidates.append(DDCDisplay(
-                name: framebufferName ?? "Extern skärm", identity: framebufferIdentity, service: service
+                name: framebufferName ?? String(localized: "External Display"), identity: framebufferIdentity, service: service
             ))
         }
         return candidates

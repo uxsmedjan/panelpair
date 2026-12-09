@@ -12,19 +12,23 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let menu = NSMenu()
 
     private let noticeItem = NSMenuItem()
-    private let noDisplayItem = NSMenuItem(title: "Ingen extern skärm hittades", action: nil, keyEquivalent: "")
+    private let noDisplayItem = NSMenuItem(
+        title: String(localized: "No External Display Found"), action: nil, keyEquivalent: ""
+    )
     private let sliderItem = NSMenuItem()
-    private let followItem = NSMenuItem(title: "Följ MacBooken", action: nil, keyEquivalent: "")
+    private let followItem = NSMenuItem(title: String(localized: "Follow MacBook"), action: nil, keyEquivalent: "")
     private let macSeparator = NSMenuItem.separator()
     private let thisMacItem = NSMenuItem()
     private let otherMacItem = NSMenuItem()
 
-    private let settingsItem = NSMenuItem(title: "Inställningar", action: nil, keyEquivalent: "")
+    private let settingsItem = NSMenuItem(title: String(localized: "Settings"), action: nil, keyEquivalent: "")
     private let settingsMenu = NSMenu()
     private let settingsHeader = NSMenuItem.sectionHeader(title: "")
-    private let inputHeader = NSMenuItem.sectionHeader(title: "Den här Macens ingång")
+    private let inputHeader = NSMenuItem.sectionHeader(title: String(localized: "This Mac's Input"))
     private var inputItems: [NSMenuItem] = []
-    private let resetCurveItem = NSMenuItem(title: "Återställ ljusstyrkekurvan", action: nil, keyEquivalent: "")
+    private let resetCurveItem = NSMenuItem(
+        title: String(localized: "Reset Brightness Curve"), action: nil, keyEquivalent: ""
+    )
 
     init(controller: Controller) {
         self.controller = controller
@@ -66,7 +70,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         settingsMenu.autoenablesItems = false
 
         noticeItem.isEnabled = false
-        noticeItem.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Varning")
+        noticeItem.image = NSImage(
+            systemSymbolName: "exclamationmark.triangle", accessibilityDescription: String(localized: "Warning")
+        )
         noDisplayItem.isEnabled = false
 
         // The menu widens to its longest item. A width-resizable view lets the menu stretch the
@@ -97,7 +103,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         settingsMenu.items = [settingsHeader, inputHeader] + inputItems + [.separator(), resetCurveItem]
         settingsItem.submenu = settingsMenu
 
-        let quitItem = NSMenuItem(title: "Avsluta Panelpair", action: #selector(quit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: String(localized: "Quit Panelpair"), action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
 
         menu.items = [
@@ -172,7 +178,7 @@ struct BrightnessRow: View {
             value: Binding(get: { controller.brightness }, set: { controller.dragBrightness(to: $0) }),
             in: 0...1
         ) {
-            Text("Ljusstyrka")
+            Text("Brightness")
         } minimumValueLabel: {
             Image(systemName: "sun.min")
         } maximumValueLabel: {
@@ -181,7 +187,7 @@ struct BrightnessRow: View {
             if !editing { controller.endBrightnessDrag() }
         }
         .labelsHidden()
-        .help("Ljusstyrka \(Int((controller.brightness * 100).rounded())) %")
+        .help("Brightness \(Int((controller.brightness * 100).rounded()))%")
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .frame(minWidth: 240, maxWidth: .infinity)

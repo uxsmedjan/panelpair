@@ -27,6 +27,10 @@ cp Info.plist "$app/Contents/Info.plist"
 xcrun actool Resources/AppIcon.icon --compile "$app/Contents/Resources" --platform macosx \
     --minimum-deployment-target 14.0 --app-icon AppIcon \
     --output-partial-info-plist "$(mktemp)" >/dev/null
+# English is the source language. Compile the String Catalog into sv.lproj and add the
+# Swedish Info.plist strings, such as the local network permission text.
+xcrun xcstringstool compile Resources/Localizable.xcstrings --output-directory "$app/Contents/Resources" >/dev/null
+cp Resources/sv.lproj/InfoPlist.strings "$app/Contents/Resources/sv.lproj/InfoPlist.strings"
 codesign --force --sign - "$app"
 echo "$app"
 

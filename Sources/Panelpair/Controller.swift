@@ -36,13 +36,13 @@ final class Controller {
 
     /// True when this Mac's input was guessed and another Mac on the same display claims it.
     /// DDC reports the active input from every input, so a Mac that starts while the display
-    /// shows the other Mac guesses the other Mac's input. Until the user picks under Inställningar,
+    /// shows the other Mac guesses the other Mac's input. Until the user picks under Settings,
     /// this Mac neither advertises nor syncs.
     private(set) var needsInputChoice = false
 
     /// A line for the menu about a problem the user can act on.
     var notice: String? {
-        status ?? (needsInputChoice ? "Välj den här Macens ingång under Inställningar." : nil)
+        status ?? (needsInputChoice ? String(localized: "Choose this Mac's input under Settings.") : nil)
     }
 
     /// The other Mac connected to the same display, found on the local network.
@@ -65,7 +65,7 @@ final class Controller {
     }
 
     /// This Mac's name from System Settings > General > About.
-    let thisName = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Den här Macen"
+    let thisName = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? String(localized: "This Mac")
 
     /// Which Mac the display shows, or nil when it shows an input neither Mac uses.
     var shownSide: Side? {
@@ -137,7 +137,7 @@ final class Controller {
         if follow, napActivity == nil {
             napActivity = ProcessInfo.processInfo.beginActivity(
                 options: .userInitiatedAllowingIdleSystemSleep,
-                reason: "Följer MacBookens ljusstyrka"
+                reason: "Following the built-in display's brightness"
             )
         } else if !follow, let activity = napActivity {
             ProcessInfo.processInfo.endActivity(activity)
@@ -407,6 +407,6 @@ final class Controller {
     private func fail() {
         display = nil
         lastSynced = nil
-        status = "Skärmen svarar inte. Kontrollera att DDC/CI är på."
+        status = String(localized: "The display isn't responding. Check that DDC/CI is on.")
     }
 }
