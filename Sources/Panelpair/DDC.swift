@@ -89,9 +89,13 @@ final class DDCDisplay: @unchecked Sendable {
 
     // MARK: - Blocking I/O, called only on `queue`
 
+    /// Waits 50 ms after the write, as DDC/CI asks of the host before its next message.
+    /// Measured, a read sent sooner failed about every other time and cost a retry of 120 ms.
     private func writeBlocking(_ code: VCP, _ value: Int) -> Bool {
         let value = min(max(value, 0), 0xFFFF)
-        return send([0x84, 0x03, code.rawValue, UInt8(value >> 8), UInt8(value & 0xFF)])
+        let sent = send([0x84, 0x03, code.rawValue, UInt8(value >> 8), UInt8(value & 0xFF)])
+        usleep(50_000)
+        return sent
     }
 
     private func readBlocking(_ code: VCP) -> (current: Int, max: Int)? {

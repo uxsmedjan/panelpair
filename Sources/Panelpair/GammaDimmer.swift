@@ -35,11 +35,8 @@ final class GammaDimmer {
             baseline = current
         }
         guard let baseline else { return }
+        // Install even a change within the tolerance of `matches`, or a glide would stop short of 1.
         let wanted = baseline.scaled(by: factor)
-        if wanted.matches(current) {
-            applied = current
-            return
-        }
         if wanted.install() {
             applied = wanted
         }

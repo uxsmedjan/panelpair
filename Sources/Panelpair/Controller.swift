@@ -107,13 +107,15 @@ final class Controller {
     /// The display's maximum hardware brightness level.
     @ObservationIgnored private var maxLevel = 100
     /// The level on `scale` that the display shows, and the hardware part of it.
-    @ObservationIgnored private var deviceLevel: Int?
+    @ObservationIgnored private var deviceLevel: Double?
     @ObservationIgnored private var deviceHardware: Int?
-    @ObservationIgnored private var targetLevel: Int?
+    @ObservationIgnored private var targetLevel: Double?
     @ObservationIgnored private var smoothTarget = false
     @ObservationIgnored private var writer: Task<Void, Never>?
     @ObservationIgnored private var isDragging = false
-    @ObservationIgnored private var lastSynced: Int?
+    @ObservationIgnored private var lastSynced: Double?
+    @ObservationIgnored private var lastBuiltIn: Double?
+    @ObservationIgnored private var fastPollingUntil = ContinuousClock.now
     @ObservationIgnored private var nextInputCheck = Date.distantPast
     @ObservationIgnored private var nextDiscovery = Date.distantPast
     @ObservationIgnored private var isRunning = false
@@ -334,8 +336,8 @@ final class Controller {
     // MARK: - Brightness writes
 
     /// Sets a new target and starts the writer if it is idle. Later targets replace earlier ones.
-    private func request(_ level: Int, smooth: Bool) {
-        targetLevel = min(max(level, 0), scale.top)
+    private func request(_ level: Double, smooth: Bool) {
+        targetLevel = min(max(level, 0), Double(scale.top))
         smoothTarget = smooth
         guard writer == nil else { return }
         writer = Task {
@@ -344,31 +346,27 @@ final class Controller {
         }
     }
 
-    /// Moves the display toward `targetLevel` on `scale`. Smooth targets ease out in a few steps:
-    /// each step covers half the remaining distance, and the last four levels snap,
-    /// so a jump from 100 to 33 takes five steps.
+    /// Moves the display toward `targetLevel` on `scale`. Slider drags jump straight to the target.
+    /// Sync targets glide there: each frame covers part of the remaining distance, at most
+    /// `maxGlideRate` levels a second, so the light changes in small even steps rather than in
+    /// a few large ones.
     ///
-    /// A step writes DDC only when its hardware level changes. Steps in the dimmed range change
-    /// only this Mac's gamma table, which never reaches the other Mac.
-    /// Smooth targets come from sync, and every sync step that writes DDC first reads the input,
-    /// so a write never lands after the other Mac takes the display and a failed read never leads
-    /// to a write. The read also paces the steps; gamma-only steps wait briefly instead.
-    /// Slider drags skip the read: they are the user's own choice.
+    /// In the dimmed range the glide changes only this Mac's gamma table, about 50 times a second,
+    /// which never reaches the other Mac. A frame writes DDC only when its hardware level changes.
+    /// Before a sync write it reads the input, so a write never lands after the other Mac takes
+    /// the display and a failed read never leads to a write. The read and the write take about
+    /// 170 ms in all, measured, which paces the hardware steps evenly. Slider drags skip the read: they are the user's own choice.
     private func drive() async {
+        var lastFrame = ContinuousClock.now
         while let target = targetLevel {
             guard let display = await connectedDisplay() else {
                 targetLevel = nil
                 return
             }
-            let current = deviceLevel ?? target
-            let distance = abs(target - current)
-            let next: Int
-            if !smoothTarget || distance <= 4 {
-                next = target
-            } else {
-                let step = (distance + 1) / 2
-                next = current + (target > current ? step : -step)
-            }
+            let now = ContinuousClock.now
+            let elapsed = Self.seconds(now - lastFrame)
+            lastFrame = now
+            let next = smoothTarget ? Self.glide(from: deviceLevel ?? target, to: target, over: elapsed) : target
             let hardware = scale.hardware(at: next)
             if hardware != deviceHardware {
                 if smoothTarget {
@@ -384,8 +382,9 @@ final class Controller {
                         deviceHardware = nil
                         return
                     }
-                    // The read awaited, so a newer target may have replaced the old one.
-                    guard targetLevel == target else { continue }
+                    // A newer target may have arrived during the read. The step still moves toward
+                    // it, and the next frame aims at the new target, so a moving target never
+                    // starves the writes.
                 }
                 guard await display.write(.luminance, hardware) else {
                     targetLevel = nil
@@ -394,8 +393,8 @@ final class Controller {
                 }
                 deviceHardware = hardware
                 status = nil
-            } else if smoothTarget {
-                try? await Task.sleep(for: .milliseconds(40))
+            } else if next != target {
+                try? await Task.sleep(for: .milliseconds(16))
             }
             dimmer.set(scale.gamma(at: next))
             deviceLevel = next
@@ -408,11 +407,33 @@ final class Controller {
         }
     }
 
+    /// How fast a sync target may move, in levels a second. The whole range takes about three seconds,
+    /// a change of a few levels well under one.
+    nonisolated private static let maxGlideRate = 60.0
+    /// The time a glide takes to cover about two thirds of the remaining distance.
+    nonisolated private static let glideTime = 0.15
+
+    /// One frame of a glide: an exponential ease toward the target, capped at `maxGlideRate`,
+    /// that snaps once less than a twentieth of a level remains.
+    nonisolated static func glide(from current: Double, to target: Double, over seconds: Double) -> Double {
+        let eased = (target - current) * (1 - exp(-seconds / glideTime))
+        let cap = maxGlideRate * seconds
+        let next = current + min(max(eased, -cap), cap)
+        return abs(target - next) < 0.05 ? target : next
+    }
+
+    private static func seconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+    }
+
     // MARK: - Brightness sync
 
+    /// Polls four times a second, and twenty times a second for a second after the built-in
+    /// brightness changes, so the display follows the brightness keys' animation closely.
     private func runSyncLoop() async {
         while !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(250))
+            let fast = ContinuousClock.now < fastPollingUntil
+            try? await Task.sleep(for: .milliseconds(fast ? 50 : 250))
             await syncTick()
         }
     }
@@ -420,6 +441,10 @@ final class Controller {
     /// Copies the built-in panel's brightness through the curve while the display shows this Mac.
     private func syncTick() async {
         guard follow, !isDragging, !needsInputChoice, let level = BuiltInDisplay.brightness() else { return }
+        if level != lastBuiltIn {
+            lastBuiltIn = level
+            fastPollingUntil = .now + .seconds(1)
+        }
         guard let display = await connectedDisplay(backingOff: true) else { return }
 
         // Notice within about 5 s when the other Mac takes or returns the display.
@@ -436,10 +461,14 @@ final class Controller {
         }
 
         let target = scale.level(fraction: curve.value(at: level))
-        // Skip one-step drift from auto-brightness, but always reach the ends of the range.
-        if let lastSynced,
-           target == lastSynced || (abs(target - lastSynced) < 2 && target > 0 && target < scale.top) {
-            return
+        // Skip drift of about one hardware level from auto-brightness, but always reach the ends
+        // of the range. The dimmed range costs no DDC writes, so it follows every change.
+        if let lastSynced {
+            let dimmed = min(target, lastSynced) < Double(scale.dimSteps)
+            let threshold = dimmed ? 0.05 : 1.5
+            if target == lastSynced || (abs(target - lastSynced) < threshold && target > 0 && target < Double(scale.top)) {
+                return
+            }
         }
         // `drive` confirms the input before each DDC write.
         lastSynced = target
