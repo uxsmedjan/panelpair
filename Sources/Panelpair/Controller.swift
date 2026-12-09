@@ -108,7 +108,6 @@ final class Controller {
     @ObservationIgnored private var isDragging = false
     @ObservationIgnored private var lastSynced: Int?
     @ObservationIgnored private var nextInputCheck = Date.distantPast
-    @ObservationIgnored private var lastInputRead = Date.distantPast
     @ObservationIgnored private var nextDiscovery = Date.distantPast
     @ObservationIgnored private var isRunning = false
     @ObservationIgnored private var napActivity: NSObjectProtocol?
@@ -295,8 +294,6 @@ final class Controller {
         lastSynced = nil
         Task {
             guard let display = await connectedDisplay() else { return }
-            // Leave `lastInputRead` alone: the first sync write after a switch must confirm the input,
-            // because the display ignores DDC for a moment while it re-syncs.
             if await display.write(.input, input) {
                 currentInput = input
                 status = nil
@@ -386,10 +383,9 @@ final class Controller {
            target == lastSynced || (abs(target - lastSynced) < 2 && target > 0 && target < maxLevel) {
             return
         }
-        // Confirm the input before writing unless it was read moments ago, so two Macs never fight.
-        if Date.now.timeIntervalSince(lastInputRead) > 1.5 {
-            guard await readInput(display), currentInput == thisInput.rawValue else { return }
-        }
+        // Confirm the input right before every write, so a write never follows the other Mac
+        // taking the display. A failed read never leads to a write.
+        guard await readInput(display), currentInput == thisInput.rawValue else { return }
         lastSynced = target
         request(target, smooth: true)
     }
@@ -400,7 +396,6 @@ final class Controller {
             return false
         }
         currentInput = input.current
-        lastInputRead = .now
         return true
     }
 
