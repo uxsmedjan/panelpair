@@ -29,6 +29,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let resetCurveItem = NSMenuItem(
         title: String(localized: "Reset Brightness Curve"), action: nil, keyEquivalent: ""
     )
+    private let discoveryItem = NSMenuItem(
+        title: String(localized: "Find Other Macs on This Network"), action: nil, keyEquivalent: ""
+    )
 
     init(controller: Controller) {
         self.controller = controller
@@ -100,7 +103,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
         resetCurveItem.target = self
         resetCurveItem.action = #selector(resetCurve)
-        settingsMenu.items = [settingsHeader, inputHeader] + inputItems + [.separator(), resetCurveItem]
+        discoveryItem.target = self
+        discoveryItem.action = #selector(toggleDiscovery)
+        discoveryItem.toolTip = String(localized: "Shows the other Mac when it runs Panelpair on the same network. This Mac's name is shared with devices on the network.")
+        settingsMenu.items = [settingsHeader, inputHeader] + inputItems
+            + [.separator(), discoveryItem, resetCurveItem]
         settingsItem.submenu = settingsMenu
 
         let quitItem = NSMenuItem(title: String(localized: "Quit Panelpair"), action: #selector(quit), keyEquivalent: "q")
@@ -138,6 +145,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
         settingsHeader.title = controller.displayName ?? "Panelpair"
         for item in inputItems { item.state = item.tag == controller.thisInput.rawValue ? .on : .off }
+        discoveryItem.state = controller.discoveryEnabled ? .on : .off
         resetCurveItem.isEnabled = controller.hasLearnedCurve
     }
 
@@ -157,6 +165,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     @objc private func chooseInput(_ item: NSMenuItem) {
         if let source = InputSource(rawValue: item.tag) { controller.chooseThisInput(source) }
+    }
+
+    @objc private func toggleDiscovery() {
+        controller.discoveryEnabled.toggle()
     }
 
     @objc private func resetCurve() {

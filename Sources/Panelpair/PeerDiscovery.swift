@@ -54,6 +54,14 @@ final class PeerDiscovery {
         advertisedRecord = nil
     }
 
+    /// Stops advertising and browsing for good. Create a new instance to start again.
+    func stop() {
+        stopAdvertising()
+        browser?.cancel()
+        browser = nil
+        onChange = nil
+    }
+
     private func startBrowsing() {
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: Self.serviceType, domain: nil), using: .tcp)
         let instanceID = instanceID

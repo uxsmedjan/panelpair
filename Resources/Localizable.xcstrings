@@ -41,6 +41,16 @@
         }
       }
     },
+    "Find Other Macs on This Network": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hitta andra Macar på det här nätverket"
+          }
+        }
+      }
+    },
     "Follow MacBook": {
       "localizations": {
         "sv": {
@@ -87,6 +97,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Inställningar"
+          }
+        }
+      }
+    },
+    "Shows the other Mac when it runs Panelpair on the same network. This Mac's name is shared with devices on the network.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visar den andra Macen när den kör Panelpair på samma nätverk. Den här Macens namn delas med enheter på nätverket."
           }
         }
       }

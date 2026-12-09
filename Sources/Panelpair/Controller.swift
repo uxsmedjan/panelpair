@@ -64,6 +64,16 @@ final class Controller {
         }
     }
 
+    /// Whether this Mac looks for, and announces itself to, other Macs on the local network.
+    /// Off by default: announcing shares this Mac's name with every device on the network,
+    /// including public Wi-Fi, so the user turns it on.
+    var discoveryEnabled: Bool {
+        didSet {
+            defaults.set(discoveryEnabled, forKey: Keys.discovery)
+            if isRunning { updateDiscovery() }
+        }
+    }
+
     /// This Mac's name from System Settings > General > About.
     let thisName = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? String(localized: "This Mac")
 
@@ -110,17 +120,19 @@ final class Controller {
         static let thisInputGuessed = "thisInputGuessed"
         static let curve = "curve"
         static let instanceID = "instanceID"
+        static let discovery = "discovery"
     }
 
     init(autostart: Bool = true) {
         follow = defaults.bool(forKey: Keys.follow)
         thisInput = InputSource(rawValue: defaults.integer(forKey: Keys.thisInput)) ?? .usbC
+        discoveryEnabled = defaults.bool(forKey: Keys.discovery)
         curve = BrightnessCurve(storage: defaults.dictionary(forKey: Keys.curve) as? [String: Double] ?? [:])
         if autostart {
             isRunning = true
             updateAppNap()
             observeSystemEvents()
-            startDiscovery()
+            updateDiscovery()
             Task {
                 await refresh()
                 await runSyncLoop()
@@ -176,15 +188,25 @@ final class Controller {
 
     // MARK: - Other Mac
 
-    private func startDiscovery() {
-        let id = defaults.string(forKey: Keys.instanceID) ?? UUID().uuidString
-        defaults.set(id, forKey: Keys.instanceID)
-        let discovery = PeerDiscovery(instanceID: id)
-        discovery.onChange = { [weak self] peers in
-            self?.peers = peers
-            self?.updatePeer()
+    /// Starts or stops discovery to match `discoveryEnabled`. Stopping forgets every peer,
+    /// so the menu goes back to showing only this Mac.
+    private func updateDiscovery() {
+        if discoveryEnabled, discovery == nil {
+            let id = defaults.string(forKey: Keys.instanceID) ?? UUID().uuidString
+            defaults.set(id, forKey: Keys.instanceID)
+            let discovery = PeerDiscovery(instanceID: id)
+            discovery.onChange = { [weak self] peers in
+                self?.peers = peers
+                self?.updatePeer()
+            }
+            self.discovery = discovery
+            advertise()
+        } else if !discoveryEnabled, let discovery {
+            discovery.stop()
+            self.discovery = nil
+            peers = []
+            updatePeer()
         }
-        self.discovery = discovery
     }
 
     /// Advertises this Mac while it is connected to a display it can identify
