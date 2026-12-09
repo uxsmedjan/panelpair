@@ -31,7 +31,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         super.init()
         if let button = statusItem.button {
             button.image = Glyph.menuBar
-            button.toolTip = "DisplayBar"
+            button.toolTip = "Panelpair"
         }
         buildMenu()
         menu.delegate = self
@@ -97,7 +97,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         settingsMenu.items = [settingsHeader, inputHeader] + inputItems + [.separator(), resetCurveItem]
         settingsItem.submenu = settingsMenu
 
-        let quitItem = NSMenuItem(title: "Avsluta DisplayBar", action: #selector(quit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Avsluta Panelpair", action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
 
         menu.items = [
@@ -130,7 +130,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         otherMacItem.toolTip = peer.flatMap { InputSource(rawValue: $0.input)?.label }
         otherMacItem.state = controller.shownSide == .otherMac ? .on : .off
 
-        settingsHeader.title = controller.displayName ?? "DisplayBar"
+        settingsHeader.title = controller.displayName ?? "Panelpair"
         for item in inputItems { item.state = item.tag == controller.thisInput.rawValue ? .on : .off }
         resetCurveItem.isEnabled = controller.hasLearnedCurve
     }

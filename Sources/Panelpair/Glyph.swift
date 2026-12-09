@@ -26,7 +26,7 @@ enum Glyph {
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "DisplayBar"
+        image.accessibilityDescription = "Panelpair"
         return image
     }()
 }

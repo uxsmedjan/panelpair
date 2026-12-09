@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>local.displaybar</string>
+    <string>io.github.uxsmedjan.panelpair</string>
     <key>CFBundleName</key>
-    <string>DisplayBar</string>
+    <string>Panelpair</string>
     <key>CFBundleExecutable</key>
-    <string>DisplayBar</string>
+    <string>Panelpair</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIconName</key>
@@ -23,10 +23,10 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>DisplayBar hittar din andra Mac på det lokala nätverket, så att du kan växla skärmen mellan dem.</string>
+    <string>Panelpair hittar din andra Mac på det lokala nätverket, så att du kan växla skärmen mellan dem.</string>
     <key>NSBonjourServices</key>
     <array>
-        <string>_displaybar._tcp</string>
+        <string>_panelpair._tcp</string>
     </array>
 </dict>
 </plist>

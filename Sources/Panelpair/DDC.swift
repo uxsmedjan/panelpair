@@ -18,7 +18,7 @@ final class DDCDisplay: @unchecked Sendable {
     /// sending the serial number itself over the network.
     let identity: String?
     private let service: CFTypeRef
-    private let queue = DispatchQueue(label: "DisplayBar.ddc")
+    private let queue = DispatchQueue(label: "Panelpair.ddc")
 
     private static let chipAddress: UInt32 = 0x37
     private static let hostAddress: UInt32 = 0x51

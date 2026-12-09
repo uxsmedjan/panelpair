@@ -46,7 +46,7 @@ final class Controller {
     }
 
     /// The other Mac connected to the same display, found on the local network.
-    /// Nil while no such Mac runs DisplayBar, and then the menu shows only this Mac.
+    /// Nil while no such Mac runs Panelpair, and then the menu shows only this Mac.
     private(set) var peer: Peer?
 
     var follow: Bool {

@@ -2,9 +2,9 @@
 import PackageDescription
 
 let package = Package(
-    name: "DisplayBar",
+    name: "Panelpair",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "DisplayBar", path: "Sources/DisplayBar")
+        .executableTarget(name: "Panelpair", path: "Sources/Panelpair")
     ]
 )

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds build/DisplayBar.app from the Swift package and signs it ad hoc.
-# With --install, also replaces /Applications/DisplayBar.app and restarts the app.
+# Builds build/Panelpair.app from the Swift package and signs it ad hoc.
+# With --install, also replaces /Applications/Panelpair.app and restarts the app.
 set -eu
 cd "$(dirname "$0")"
 
@@ -15,12 +15,12 @@ case "${1:-}" in
 esac
 
 swift build -c release
-binary="$(swift build -c release --show-bin-path)/DisplayBar"
+binary="$(swift build -c release --show-bin-path)/Panelpair"
 
-app=build/DisplayBar.app
+app=build/Panelpair.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$binary" "$app/Contents/MacOS/DisplayBar"
+cp "$binary" "$app/Contents/MacOS/Panelpair"
 cp Info.plist "$app/Contents/Info.plist"
 # Compile the Icon Composer document into Assets.car (light, dark, tinted and clear
 # renditions for macOS 26 and later) and AppIcon.icns for older systems.
@@ -31,11 +31,11 @@ codesign --force --sign - "$app"
 echo "$app"
 
 if [ "$install" = true ]; then
-    target=/Applications/DisplayBar.app
-    pkill -x DisplayBar || true
+    target=/Applications/Panelpair.app
+    pkill -x Panelpair || true
     # Wait up to 5 s for the old instance to exit before replacing its bundle.
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-        pgrep -x DisplayBar >/dev/null || break
+        pgrep -x Panelpair >/dev/null || break
         sleep 0.5
     done
     rm -rf "$target"
