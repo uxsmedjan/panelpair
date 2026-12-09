@@ -113,6 +113,7 @@ final class Controller {
     @ObservationIgnored private var smoothTarget = false
     @ObservationIgnored private var writer: Task<Void, Never>?
     @ObservationIgnored private var isDragging = false
+    @ObservationIgnored private var dragGeneration = 0
     @ObservationIgnored private var lastSynced: Double?
     @ObservationIgnored private var lastBuiltIn: Double?
     @ObservationIgnored private var fastPollingUntil = ContinuousClock.now
@@ -264,8 +265,10 @@ final class Controller {
         // A drag that never ended, for example when the menu closed mid-drag, must not block sync.
         isDragging = false
         guard let display = await connectedDisplay() else { return }
+        let generation = dragGeneration
         guard let luminance = await display.read(.luminance) else { return fail() }
         maxLevel = max(luminance.max, 1)
+        if dragGeneration != generation || writer != nil { return }
         deviceHardware = luminance.current
         // The scale dims only at hardware 0. Above it, the other Mac or the display's own menu
         // set the brightness, so stop dimming.
@@ -295,8 +298,14 @@ final class Controller {
     /// Called while the brightness slider is dragged. `value` is a fraction of `scale`.
     func dragBrightness(to value: Double) {
         isDragging = true
+        dragGeneration += 1
         brightness = min(max(value, 0), 1)
-        request(scale.level(fraction: brightness), smooth: false)
+        let level = scale.level(fraction: brightness)
+        if scale.hardware(at: level) == 0, deviceHardware == 0 {
+            dimmer.set(scale.gamma(at: level))
+            deviceLevel = level
+        }
+        request(level, smooth: false)
     }
 
     /// Called when a drag ends. While following, the chosen level teaches the curve.
