@@ -22,9 +22,10 @@
 
 - **Switch Macs in one click.** Choose which Mac the display shows, right from the menu bar.
 - **Follow MacBook.** The display's brightness tracks the built-in display, including auto-brightness and the brightness keys.
+- **Darker than the display's minimum.** The lowest part of the brightness range dims the picture in software, so the display can get nearly as dark as the MacBook.
 - **A curve that learns.** Drag the slider while following, and the app remembers how bright you like the display at that level.
 - **Finds the other Mac.** With discovery on, the other Mac appears in the menu by itself, with its own name.
-- **Native and small.** A standard macOS menu with system controls, a template glyph for light and dark menu bars, and a Liquid Glass app icon. About 1,100 lines of Swift with no third-party code.
+- **Native and small.** A standard macOS menu with system controls, a template glyph for light and dark menu bars, and a Liquid Glass app icon. About 1,300 lines of Swift with no third-party code.
 
 ## Requirements
 
@@ -50,7 +51,7 @@ Click the display glyph in the menu bar.
 
 | Menu item | What it does |
 | --- | --- |
-| Brightness slider | Sets the display's brightness. |
+| Brightness slider | Sets the display's brightness. The lowest fifth dims below the display's own minimum. |
 | **Follow MacBook** | Makes the display follow the built-in display's brightness. |
 | *Your Macs* | The checked Mac is the one the display shows. Choose the other to switch. |
 | **Settings › This Mac's Input** | The display input this Mac is connected to. Picked automatically on first launch. |
@@ -80,7 +81,9 @@ The other Mac then appears in the menu while it runs Panelpair on the same netwo
 | HDMI 1 | 17 |
 | HDMI 2 | 18 |
 
-**Brightness sync.** While following, the app reads the built-in brightness four times a second through the private `DisplayServices` framework. It maps that level through a curve: `level^1.6` by default, an estimate rather than a measurement, plus any points you have taught it. Large changes ease in over a few writes, and the app writes only while the display shows this Mac, so two Macs never fight over it. It opts out of App Nap while following, which would otherwise delay the sync by up to two seconds, and it finds the display again after sleep or when displays change.
+**Brightness sync.** While following, the app reads the built-in brightness four times a second through the private `DisplayServices` framework. It maps that level through a curve: `level^1.6` by default, an estimate rather than a measurement, plus any points you have taught it. Large changes ease in over a few writes, and the app writes only while the display shows this Mac, so two Macs never fight over it.
+
+**Dimming below the minimum.** Many displays stay far brighter at their lowest setting than a MacBook. The lowest fifth of Panelpair's brightness range therefore keeps the display at 0 and scales this Mac's gamma table instead, down to 35 % of the signal. The dimming changes only this Mac's picture, never the other Mac's, and macOS undoes it when Panelpair quits. Black stays as black as the display makes it, so the dimming lowers the brightness but not the glow of an IPS panel. It opts out of App Nap while following, which would otherwise delay the sync by up to two seconds, and it finds the display again after sleep or when displays change.
 
 **Finding the other Mac.** A display cannot report what is connected to its other inputs, so the Macs find each other with Bonjour instead. Each Mac advertises a `_panelpair._tcp` service whose TXT record carries its name, its input and a display identity. That identity is the first 8 bytes of a SHA-256 hash of the display's manufacturer and serial number. The Macs never open a connection to each other.
 
@@ -109,6 +112,7 @@ Panelpair is tested on one setup: an Acer Predator XB323QK NV connected over USB
 
 - Panelpair relies on private Apple APIs. A future macOS release can break DDC or brightness sync.
 - It works on Apple Silicon only, and with one external display.
+- Dimming below the display's minimum needs exactly one external display that is not mirrored. It can conflict with other apps that change the gamma table, such as f.lux.
 - It switches between DisplayPort, USB-C, HDMI 1 and HDMI 2. Displays that number their inputs differently are not supported.
 
 ## Development
@@ -125,10 +129,12 @@ build/Panelpair.app/Contents/MacOS/Panelpair --probe  # print what the app sees,
 | `Sources/Panelpair/DDC.swift` | DDC/CI over `IOAVService` and the display identity |
 | `Sources/Panelpair/Controller.swift` | State, brightness sync, input switching and discovery |
 | `Sources/Panelpair/BrightnessCurve.swift` | The learned brightness curve |
+| `Sources/Panelpair/BrightnessScale.swift` | The brightness range, with dimming below the display's minimum |
+| `Sources/Panelpair/GammaDimmer.swift` | Dimming through the gamma table |
 | `Sources/Panelpair/PeerDiscovery.swift` | Bonjour advertising and browsing |
 | `Sources/Panelpair/StatusMenu.swift` | The menu and the brightness slider |
 | `Sources/Panelpair/Glyph.swift` | The menu bar glyph, drawn in code |
-| `Tests/PanelpairTests` | Tests for the brightness curve |
+| `Tests/PanelpairTests` | Tests for the brightness curve and range |
 | `Resources/AppIcon.icon` | The app icon as an Icon Composer document |
 | `Resources/Localizable.xcstrings` | The String Catalog, English source with Swedish |
 

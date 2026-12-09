@@ -29,7 +29,7 @@ enum Side: Hashable {
 @Observable
 final class Controller {
     private(set) var displayName: String?
-    /// Brightness shown in the menu, as a fraction of the display's maximum.
+    /// Brightness shown in the menu, as a fraction of `scale`: software dimming, then the hardware range.
     private(set) var brightness: Double = 0
     private(set) var currentInput: Int?
     private(set) var status: String?
@@ -86,9 +86,12 @@ final class Controller {
 
     var hasLearnedCurve: Bool { !curve.isEmpty }
 
+    /// Values are fractions of `scale`.
     private var curve: BrightnessCurve {
         didSet { defaults.set(curve.storage, forKey: Keys.curve) }
     }
+
+    private var scale: BrightnessScale { BrightnessScale(maxHardware: maxLevel) }
 
     @ObservationIgnored private let defaults = UserDefaults.standard
     /// True while `thisInput` is a first-run guess rather than the user's choice.
@@ -100,8 +103,12 @@ final class Controller {
     @ObservationIgnored private var displayIdentity: String?
     @ObservationIgnored private var discovery: PeerDiscovery?
     @ObservationIgnored private var peers: [Peer] = []
+    @ObservationIgnored private let dimmer = GammaDimmer()
+    /// The display's maximum hardware brightness level.
     @ObservationIgnored private var maxLevel = 100
+    /// The level on `scale` that the display shows, and the hardware part of it.
     @ObservationIgnored private var deviceLevel: Int?
+    @ObservationIgnored private var deviceHardware: Int?
     @ObservationIgnored private var targetLevel: Int?
     @ObservationIgnored private var smoothTarget = false
     @ObservationIgnored private var writer: Task<Void, Never>?
@@ -118,6 +125,7 @@ final class Controller {
         static let thisInput = "thisInput"
         static let thisInputGuessed = "thisInputGuessed"
         static let curve = "curve"
+        static let curveOnDimmingScale = "curveOnDimmingScale"
         static let instanceID = "instanceID"
         static let discovery = "discovery"
     }
@@ -126,7 +134,15 @@ final class Controller {
         follow = defaults.bool(forKey: Keys.follow)
         thisInput = InputSource(rawValue: defaults.integer(forKey: Keys.thisInput)) ?? .usbC
         discoveryEnabled = defaults.bool(forKey: Keys.discovery)
-        curve = BrightnessCurve(storage: defaults.dictionary(forKey: Keys.curve) as? [String: Double] ?? [:])
+        var stored = defaults.dictionary(forKey: Keys.curve) as? [String: Double] ?? [:]
+        // Curves from before the dimmed range store fractions of the hardware range.
+        // Convert them once, so every learned point keeps its hardware level.
+        if !defaults.bool(forKey: Keys.curveOnDimmingScale) {
+            stored = stored.mapValues(BrightnessScale.fraction(fromHardwareFraction:))
+            defaults.set(stored, forKey: Keys.curve)
+            defaults.set(true, forKey: Keys.curveOnDimmingScale)
+        }
+        curve = BrightnessCurve(storage: stored)
         if autostart {
             isRunning = true
             updateAppNap()
@@ -174,6 +190,8 @@ final class Controller {
 
     /// Drops the display handle and refreshes after a short pause, since a waking monitor
     /// ignores DDC for a moment. Clearing `lastSynced` makes sync write the current level again.
+    /// macOS resets gamma tables after these events, and `refresh` dims the display again
+    /// once it answers, so the dimming never lands on a display that Panelpair does not control.
     private func reconnect() {
         display = nil
         nextDiscovery = .distantPast
@@ -246,9 +264,16 @@ final class Controller {
         guard let display = await connectedDisplay() else { return }
         guard let luminance = await display.read(.luminance) else { return fail() }
         maxLevel = max(luminance.max, 1)
-        deviceLevel = luminance.current
-        if targetLevel == nil, !isDragging {
-            brightness = Double(luminance.current) / Double(maxLevel)
+        deviceHardware = luminance.current
+        // The scale dims only at hardware 0. Above it, the other Mac or the display's own menu
+        // set the brightness, so stop dimming.
+        if luminance.current > 0 {
+            dimmer.set(1)
+        }
+        dimmer.reapply()
+        deviceLevel = scale.level(hardware: luminance.current, gamma: dimmer.factor)
+        if targetLevel == nil, !isDragging, let deviceLevel {
+            brightness = scale.fraction(at: deviceLevel)
         }
         // A failed read has already set the error line through `fail()`, so keep it.
         guard await readInput(display) else { return }
@@ -265,11 +290,11 @@ final class Controller {
 
     // MARK: - Manual brightness
 
-    /// Called while the brightness slider is dragged. `value` is a fraction of the maximum.
+    /// Called while the brightness slider is dragged. `value` is a fraction of `scale`.
     func dragBrightness(to value: Double) {
         isDragging = true
         brightness = min(max(value, 0), 1)
-        request(Int((brightness * Double(maxLevel)).rounded()), smooth: false)
+        request(scale.level(fraction: brightness), smooth: false)
     }
 
     /// Called when a drag ends. While following, the chosen level teaches the curve.
@@ -279,7 +304,7 @@ final class Controller {
         isDragging = false
         guard follow, let level = BuiltInDisplay.brightness() else { return }
         curve.learn(level: level, value: brightness)
-        lastSynced = Int((curve.value(at: level) * Double(maxLevel)).rounded())
+        lastSynced = scale.level(fraction: curve.value(at: level))
     }
 
     func resetCurve() {
@@ -293,6 +318,8 @@ final class Controller {
     func show(_ side: Side) {
         guard let input = side == .thisMac ? thisInput.rawValue : peer?.input else { return }
         lastSynced = nil
+        // The other Mac sets the hardware level while it has the display.
+        deviceHardware = nil
         Task {
             guard let display = await connectedDisplay() else { return }
             if await display.write(.input, input) {
@@ -308,7 +335,7 @@ final class Controller {
 
     /// Sets a new target and starts the writer if it is idle. Later targets replace earlier ones.
     private func request(_ level: Int, smooth: Bool) {
-        targetLevel = min(max(level, 0), maxLevel)
+        targetLevel = min(max(level, 0), scale.top)
         smoothTarget = smooth
         guard writer == nil else { return }
         writer = Task {
@@ -317,33 +344,22 @@ final class Controller {
         }
     }
 
-    /// Moves the display toward `targetLevel`. Smooth targets ease out in a few DDC writes:
+    /// Moves the display toward `targetLevel` on `scale`. Smooth targets ease out in a few steps:
     /// each step covers half the remaining distance, and the last four levels snap,
-    /// so a jump from 100 to 33 takes five writes.
+    /// so a jump from 100 to 33 takes five steps.
     ///
-    /// Smooth targets come from sync, and every sync step first reads the input, so a step never
-    /// lands after the other Mac takes the display and a failed read never leads to a write.
-    /// The read also paces the steps. Slider drags skip it: they are the user's own choice.
+    /// A step writes DDC only when its hardware level changes. Steps in the dimmed range change
+    /// only this Mac's gamma table, which never reaches the other Mac.
+    /// Smooth targets come from sync, and every sync step that writes DDC first reads the input,
+    /// so a write never lands after the other Mac takes the display and a failed read never leads
+    /// to a write. The read also paces the steps; gamma-only steps wait briefly instead.
+    /// Slider drags skip the read: they are the user's own choice.
     private func drive() async {
-        while targetLevel != nil {
+        while let target = targetLevel {
             guard let display = await connectedDisplay() else {
                 targetLevel = nil
                 return
             }
-            if smoothTarget {
-                guard await readInput(display) else {
-                    targetLevel = nil
-                    return
-                }
-                // Forget the sync level, so sync rewrites it when the display shows this Mac again.
-                guard currentInput == thisInput.rawValue else {
-                    targetLevel = nil
-                    lastSynced = nil
-                    return
-                }
-            }
-            // The read awaited, so a newer target may have replaced the old one.
-            guard let target = targetLevel else { return }
             let current = deviceLevel ?? target
             let distance = abs(target - current)
             let next: Int
@@ -353,15 +369,38 @@ final class Controller {
                 let step = (distance + 1) / 2
                 next = current + (target > current ? step : -step)
             }
-            guard await display.write(.luminance, next) else {
-                targetLevel = nil
-                fail()
-                return
+            let hardware = scale.hardware(at: next)
+            if hardware != deviceHardware {
+                if smoothTarget {
+                    guard await readInput(display) else {
+                        targetLevel = nil
+                        return
+                    }
+                    // Forget the sync level and the hardware level, which the other Mac sets now,
+                    // so sync rewrites both when the display shows this Mac again.
+                    guard currentInput == thisInput.rawValue else {
+                        targetLevel = nil
+                        lastSynced = nil
+                        deviceHardware = nil
+                        return
+                    }
+                    // The read awaited, so a newer target may have replaced the old one.
+                    guard targetLevel == target else { continue }
+                }
+                guard await display.write(.luminance, hardware) else {
+                    targetLevel = nil
+                    fail()
+                    return
+                }
+                deviceHardware = hardware
+                status = nil
+            } else if smoothTarget {
+                try? await Task.sleep(for: .milliseconds(40))
             }
+            dimmer.set(scale.gamma(at: next))
             deviceLevel = next
-            status = nil
             if !isDragging {
-                brightness = Double(next) / Double(maxLevel)
+                brightness = scale.fraction(at: next)
             }
             if targetLevel == next {
                 targetLevel = nil
@@ -388,19 +427,21 @@ final class Controller {
             nextInputCheck = Date.now.addingTimeInterval(5)
             guard await readInput(display) else { return }
         }
-        // Forget the last write while the display shows the other Mac, so sync resumes on return.
+        // Forget the last write and the hardware level while the display shows the other Mac,
+        // so sync writes both again on return.
         guard currentInput == thisInput.rawValue else {
             lastSynced = nil
+            deviceHardware = nil
             return
         }
 
-        let target = Int((curve.value(at: level) * Double(maxLevel)).rounded())
+        let target = scale.level(fraction: curve.value(at: level))
         // Skip one-step drift from auto-brightness, but always reach the ends of the range.
         if let lastSynced,
-           target == lastSynced || (abs(target - lastSynced) < 2 && target > 0 && target < maxLevel) {
+           target == lastSynced || (abs(target - lastSynced) < 2 && target > 0 && target < scale.top) {
             return
         }
-        // `drive` confirms the input before each step it writes.
+        // `drive` confirms the input before each DDC write.
         lastSynced = target
         request(target, smooth: true)
     }
@@ -424,6 +465,7 @@ final class Controller {
             display = await DDCDisplay.findExternal()
             if display == nil {
                 nextDiscovery = Date.now.addingTimeInterval(5)
+                dimmer.set(1)
             }
             displayIdentity = display?.identity
             advertise()
@@ -434,10 +476,13 @@ final class Controller {
     }
 
     /// Drops the connection so the next call finds the display again, for example after a reconnect.
-    /// Forgetting the last sync value makes the next tick retry the write. The advertisement stays,
+    /// Forgetting the hardware level and the last sync value makes the next tick retry the write.
+    /// The dimming stops until a write succeeds, so it never stays on a display that does not answer. The advertisement stays,
     /// because a failed DDC call does not mean the display is gone.
     private func fail() {
         display = nil
+        deviceHardware = nil
+        dimmer.set(1)
         lastSynced = nil
         status = String(localized: "The display isn't responding. Check that DDC/CI is on.")
     }
