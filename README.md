@@ -116,6 +116,7 @@ Panelpair is tested on one setup: an Acer Predator XB323QK NV connected over USB
 ```sh
 ./build.sh            # build build/Panelpair.app
 ./build.sh --install  # also replace /Applications/Panelpair.app and restart it
+swift test            # run the tests
 build/Panelpair.app/Contents/MacOS/Panelpair --probe  # print what the app sees, without the UI
 ```
 
@@ -127,6 +128,7 @@ build/Panelpair.app/Contents/MacOS/Panelpair --probe  # print what the app sees,
 | `Sources/Panelpair/PeerDiscovery.swift` | Bonjour advertising and browsing |
 | `Sources/Panelpair/StatusMenu.swift` | The menu and the brightness slider |
 | `Sources/Panelpair/Glyph.swift` | The menu bar glyph, drawn in code |
+| `Tests/PanelpairTests` | Tests for the brightness curve |
 | `Resources/AppIcon.icon` | The app icon as an Icon Composer document |
 | `Resources/Localizable.xcstrings` | The String Catalog, English source with Swedish |
 
