@@ -5,9 +5,11 @@ import Foundation
 /// The default is a power curve: the built-in slider is perceptual, while the external display's
 /// scale is closer to linear light. The exponent is an estimate, not a measurement.
 /// Each manual adjustment while following stores a point: the wanted external brightness at that
-/// built-in level. Between points the curve runs straight from point to point. Beyond the outermost
-/// points it scales the default curve by that point's ratio, which keeps level 0 at 0 and never
-/// flattens the low range to black, as an additive offset would.
+/// built-in level. Every point is reproduced exactly at its own level. Between points the curve runs
+/// straight from point to point. Below the first point it follows the default curve's shape down to
+/// level 0, so the low range never flattens to black, as an additive offset would. Above the last
+/// point it follows the default curve's shape too: up to full brightness at level 1 when the point
+/// is brighter than the default, or in proportion when it is dimmer.
 struct BrightnessCurve: Equatable {
     static let exponent = 1.6
 
@@ -31,8 +33,8 @@ struct BrightnessCurve: Equatable {
         let level = level.clamped01
         let sorted = points.sorted { $0.key < $1.key }
         guard let first = sorted.first, let last = sorted.last else { return Self.base(level) }
-        if level <= first.key { return (Self.base(level) * Self.ratio(first)).clamped01 }
-        if level >= last.key { return (Self.base(level) * Self.ratio(last)).clamped01 }
+        if level <= first.key { return Self.below(first, at: level) }
+        if level >= last.key { return Self.above(last, at: level) }
         let upper = sorted.firstIndex { $0.key >= level }!
         let lower = sorted[upper - 1]
         let fraction = (level - lower.key) / (sorted[upper].key - lower.key)
@@ -51,10 +53,23 @@ struct BrightnessCurve: Equatable {
         pow(level, exponent)
     }
 
-    /// Scale from the default curve to a point. Near level 0 the default curve is almost flat,
-    /// so the divisor has a floor and the ratio is clamped to keep it finite.
-    private static func ratio(_ point: (key: Double, value: Double)) -> Double {
-        min(max(point.value / max(base(point.key), 0.02), 0.1), 10)
+    /// From level 0 up to the point, scaled so it ends at the point's value.
+    /// A point at level 0 holds its value there, since the default curve is 0 at that level.
+    private static func below(_ point: (key: Double, value: Double), at level: Double) -> Double {
+        let start = base(point.key)
+        guard start > 0 else { return point.value }
+        return point.value * base(level) / start
+    }
+
+    /// From the point up to level 1. A point brighter than the default rises with the default curve
+    /// to full brightness; a dimmer point keeps its proportion to the default, staying below 1.
+    private static func above(_ point: (key: Double, value: Double), at level: Double) -> Double {
+        let start = base(point.key)
+        guard point.key < 1 else { return point.value }
+        if point.value >= start {
+            return point.value + (1 - point.value) * (base(level) - start) / (1 - start)
+        }
+        return point.value * base(level) / start
     }
 }
 
