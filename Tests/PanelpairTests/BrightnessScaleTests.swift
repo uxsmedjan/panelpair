@@ -55,13 +55,16 @@ import Testing
         #expect(ratios.allSatisfy { abs($0 - ratios[0]) < 1e-9 })
     }
 
-    /// A curve stored before the dimmed range keeps every point's hardware level.
-    @Test(arguments: [0, 0.01, 0.3, 0.6966651119402985, 0.74, 1])
-    func convertedCurveKeepsHardwareLevel(value: Double) {
-        let scale = BrightnessScale(maxHardware: 100)
-        let converted = BrightnessScale.fraction(fromHardwareFraction: value)
-        #expect(scale.hardware(at: scale.level(fraction: converted)) == Int((value * 100).rounded()))
-        #expect(scale.gamma(at: scale.level(fraction: converted)) == 1)
+    /// A curve stored before the dimmed range keeps every point's hardware level, whatever the display's range.
+    @Test(arguments: [50, 100, 255])
+    func convertedCurveKeepsHardwareLevel(maxHardware: Int) {
+        let scale = BrightnessScale(maxHardware: maxHardware)
+        for step in 0...1000 {
+            let value = Double(step) / 1000
+            let level = scale.level(fraction: scale.fraction(fromHardwareFraction: value))
+            #expect(scale.hardware(at: level) == Int((value * Double(maxHardware)).rounded()), "value \(value)")
+            #expect(scale.gamma(at: level) == 1, "value \(value)")
+        }
     }
 }
 

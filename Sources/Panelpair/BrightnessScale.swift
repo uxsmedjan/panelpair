@@ -55,7 +55,8 @@ struct BrightnessScale: Equatable {
 
     /// Converts a fraction of the hardware range, as curves stored before the dimmed range,
     /// into a fraction of this scale that shows the same hardware level.
-    static func fraction(fromHardwareFraction value: Double) -> Double {
-        dimFraction + (1 - dimFraction) * min(max(value, 0), 1)
+    func fraction(fromHardwareFraction value: Double) -> Double {
+        let hardware = (min(max(value, 0), 1) * Double(maxHardware)).rounded()
+        return fraction(at: Double(dimSteps) + hardware)
     }
 }

@@ -93,6 +93,10 @@ final class Controller {
 
     private var scale: BrightnessScale { BrightnessScale(maxHardware: maxLevel) }
 
+    /// A curve from before the dimmed range stores fractions of the hardware range.
+    /// `refresh` converts it once it knows the display's range; sync waits until then.
+    @ObservationIgnored private var curveNeedsConversion: Bool
+
     @ObservationIgnored private let defaults = UserDefaults.standard
     /// True while `thisInput` is a first-run guess rather than the user's choice.
     @ObservationIgnored private var inputGuessed: Bool {
@@ -138,15 +142,12 @@ final class Controller {
         follow = defaults.bool(forKey: Keys.follow)
         thisInput = InputSource(rawValue: defaults.integer(forKey: Keys.thisInput)) ?? .usbC
         discoveryEnabled = defaults.bool(forKey: Keys.discovery)
-        var stored = defaults.dictionary(forKey: Keys.curve) as? [String: Double] ?? [:]
-        // Curves from before the dimmed range store fractions of the hardware range.
-        // Convert them once, so every learned point keeps its hardware level.
-        if !defaults.bool(forKey: Keys.curveOnDimmingScale) {
-            stored = stored.mapValues(BrightnessScale.fraction(fromHardwareFraction:))
-            defaults.set(stored, forKey: Keys.curve)
+        let stored = defaults.dictionary(forKey: Keys.curve) as? [String: Double] ?? [:]
+        curve = BrightnessCurve(storage: stored)
+        curveNeedsConversion = !stored.isEmpty && !defaults.bool(forKey: Keys.curveOnDimmingScale)
+        if !curveNeedsConversion {
             defaults.set(true, forKey: Keys.curveOnDimmingScale)
         }
-        curve = BrightnessCurve(storage: stored)
         if autostart {
             isRunning = true
             updateAppNap()
@@ -276,6 +277,7 @@ final class Controller {
         let generation = dragGeneration
         guard let luminance = await display.read(.luminance) else { return fail() }
         maxLevel = max(luminance.max, 1)
+        convertCurveIfNeeded()
         // A drag or a write during the read makes it stale. Still restore the dimming,
         // which macOS may have reset after a wake or a display change.
         if dragGeneration != generation || writer != nil {
@@ -326,14 +328,24 @@ final class Controller {
     func endBrightnessDrag() {
         guard isDragging else { return }
         isDragging = false
-        guard follow, let level = BuiltInDisplay.brightness() else { return }
+        guard follow, !curveNeedsConversion, let level = BuiltInDisplay.brightness() else { return }
         curve.learn(level: level, value: brightness)
         lastSynced = scale.level(fraction: curve.value(at: level))
     }
 
     func resetCurve() {
         curve = BrightnessCurve()
+        curveNeedsConversion = false
+        defaults.set(true, forKey: Keys.curveOnDimmingScale)
         lastSynced = nil
+    }
+
+    /// Converts a curve from before the dimmed range, so every learned point keeps its hardware level.
+    private func convertCurveIfNeeded() {
+        guard curveNeedsConversion else { return }
+        curve = BrightnessCurve(storage: curve.storage.mapValues(scale.fraction(fromHardwareFraction:)))
+        curveNeedsConversion = false
+        defaults.set(true, forKey: Keys.curveOnDimmingScale)
     }
 
     // MARK: - Input
@@ -539,6 +551,11 @@ final class Controller {
             fastPollingUntil = .now + .seconds(1)
         }
         guard let display = await connectedDisplay(backingOff: true) else { return }
+        // An old curve waits for the display's range, which `refresh` reads.
+        if curveNeedsConversion {
+            await refresh()
+            guard !curveNeedsConversion else { return }
+        }
 
         // Notice within about 5 s when the other Mac takes or returns the display.
         if Date.now >= nextInputCheck {
