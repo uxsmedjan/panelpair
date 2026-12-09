@@ -1,23 +1,63 @@
 import CoreGraphics
 import Foundation
 
-/// Reads the built-in panel's brightness through the private DisplayServices framework.
+/// Reads and observes the built-in panel's brightness through the private DisplayServices framework.
 enum BuiltInDisplay {
     private typealias GetBrightness = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
+    private typealias RegisterNotifications = @convention(c) (
+        CGDirectDisplayID, UnsafeRawPointer?, CFNotificationCallback?
+    ) -> Int32
+    private typealias UnregisterNotifications = @convention(c) (CGDirectDisplayID, UnsafeRawPointer?) -> Int32
 
-    private static let getBrightness: GetBrightness? = {
+    private static let symbols: (
+        getBrightness: GetBrightness?,
+        register: RegisterNotifications?,
+        unregister: UnregisterNotifications?
+    ) = {
         guard let handle = dlopen(
             "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY
-        ), let symbol = dlsym(handle, "DisplayServicesGetBrightness") else { return nil }
-        return unsafeBitCast(symbol, to: GetBrightness.self)
+        ) else { return (nil, nil, nil) }
+        func load<T>(_ name: String, as _: T.Type) -> T? {
+            dlsym(handle, name).map { unsafeBitCast($0, to: T.self) }
+        }
+        return (
+            load("DisplayServicesGetBrightness", as: GetBrightness.self),
+            load("DisplayServicesRegisterForBrightnessChangeNotifications", as: RegisterNotifications.self),
+            load("DisplayServicesUnregisterForBrightnessChangeNotifications", as: UnregisterNotifications.self)
+        )
     }()
+
+    @MainActor private static var onChange: (@MainActor () -> Void)?
+    @MainActor private static var observedDisplay: CGDirectDisplayID?
 
     /// Brightness from 0 to 1, or nil when the lid is closed or the private API is unavailable.
     static func brightness() -> Double? {
-        guard let getBrightness, let id = activeBuiltInID() else { return nil }
+        guard let getBrightness = symbols.getBrightness, let id = activeBuiltInID() else { return nil }
         var value: Float = 0
         guard getBrightness(id, &value) == 0, (0...1).contains(value) else { return nil }
         return Double(value)
+    }
+
+    /// Registers a handler for built-in brightness changes so sync reacts at once.
+    /// Skips registration when the private symbols or a built-in panel are missing, leaving polling as the fallback.
+    @MainActor
+    static func observeChanges(_ handler: @escaping @MainActor () -> Void) {
+        guard let register = symbols.register, let unregister = symbols.unregister else { return }
+        let observer = UnsafeRawPointer(bitPattern: 1)
+        if let previous = observedDisplay {
+            _ = unregister(previous, observer)
+            observedDisplay = nil
+        }
+        onChange = handler
+        guard let id = activeBuiltInID() else { return }
+        let callback: CFNotificationCallback = { _, _, _, _, _ in
+            Task { @MainActor in
+                BuiltInDisplay.onChange?()
+            }
+        }
+        if register(id, observer, callback) == 0 {
+            observedDisplay = id
+        }
     }
 
     private static func activeBuiltInID() -> CGDirectDisplayID? {

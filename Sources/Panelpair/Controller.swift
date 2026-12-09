@@ -113,9 +113,11 @@ final class Controller {
     @ObservationIgnored private var smoothTarget = false
     @ObservationIgnored private var writer: Task<Void, Never>?
     @ObservationIgnored private var isDragging = false
+    @ObservationIgnored private var dragGeneration = 0
     @ObservationIgnored private var lastSynced: Double?
     @ObservationIgnored private var lastBuiltIn: Double?
     @ObservationIgnored private var fastPollingUntil = ContinuousClock.now
+    @ObservationIgnored private var isTicking = false
     @ObservationIgnored private var nextInputCheck = Date.distantPast
     @ObservationIgnored private var nextDiscovery = Date.distantPast
     @ObservationIgnored private var isRunning = false
@@ -149,6 +151,7 @@ final class Controller {
             isRunning = true
             updateAppNap()
             observeSystemEvents()
+            BuiltInDisplay.observeChanges { [weak self] in self?.builtInChanged() }
             updateDiscovery()
             Task {
                 await refresh()
@@ -194,11 +197,13 @@ final class Controller {
     /// ignores DDC for a moment. Clearing `lastSynced` makes sync write the current level again.
     /// macOS resets gamma tables after these events, and `refresh` dims the display again
     /// once it answers, so the dimming never lands on a display that Panelpair does not control.
+    /// Re-registers built-in brightness notifications in case the built-in display's ID changed.
     private func reconnect() {
         display = nil
         nextDiscovery = .distantPast
         nextInputCheck = .distantPast
         lastSynced = nil
+        BuiltInDisplay.observeChanges { [weak self] in self?.builtInChanged() }
         Task {
             try? await Task.sleep(for: .seconds(2))
             await refresh()
@@ -264,8 +269,10 @@ final class Controller {
         // A drag that never ended, for example when the menu closed mid-drag, must not block sync.
         isDragging = false
         guard let display = await connectedDisplay() else { return }
+        let generation = dragGeneration
         guard let luminance = await display.read(.luminance) else { return fail() }
         maxLevel = max(luminance.max, 1)
+        if dragGeneration != generation || writer != nil { return }
         deviceHardware = luminance.current
         // The scale dims only at hardware 0. Above it, the other Mac or the display's own menu
         // set the brightness, so stop dimming.
@@ -295,8 +302,14 @@ final class Controller {
     /// Called while the brightness slider is dragged. `value` is a fraction of `scale`.
     func dragBrightness(to value: Double) {
         isDragging = true
+        dragGeneration += 1
         brightness = min(max(value, 0), 1)
-        request(scale.level(fraction: brightness), smooth: false)
+        let level = scale.level(fraction: brightness)
+        if scale.hardware(at: level) == 0, deviceHardware == 0 {
+            dimmer.set(scale.gamma(at: level))
+            deviceLevel = level
+        }
+        request(level, smooth: false)
     }
 
     /// Called when a drag ends. While following, the chosen level teaches the curve.
@@ -351,29 +364,69 @@ final class Controller {
     /// `maxGlideRate` levels a second, so the light changes in small even steps rather than in
     /// a few large ones.
     ///
-    /// In the dimmed range the glide changes only this Mac's gamma table, about 50 times a second,
-    /// which never reaches the other Mac. A frame writes DDC only when its hardware level changes.
-    /// Before a sync write it reads the input, so a write never lands after the other Mac takes
-    /// the display and a failed read never leads to a write. The read and the write take about
-    /// 170 ms in all, measured, which paces the hardware steps evenly. Slider drags skip the read: they are the user's own choice.
+    /// When a sync glide is in the hardware range and needs a new hardware level, the iteration
+    /// reads the display's input first, then computes the glide step across the time the read took,
+    /// writes DDC, and applies gamma and state. A sync glide crossing up from the dimmed range
+    /// computes the frame first and reads the input when the hardware level changes. In both paths,
+    /// every sync DDC write checks the input first, so a write never lands after the other Mac
+    /// takes the display and a failed read never leads to a write. Slider drags skip the read
+    /// because they reflect the user's own choice.
+    ///
+    /// In the dimmed range the glide changes only this Mac's gamma table, which never reaches
+    /// the other Mac. Each iteration applies the frame first and then waits until 16 ms after the
+    /// iteration started when no DDC I/O ran and more steps remain.
     private func drive() async {
         var lastFrame = ContinuousClock.now
-        while let target = targetLevel {
+        while var target = targetLevel {
+            let frameStart = ContinuousClock.now
             guard let display = await connectedDisplay() else {
                 targetLevel = nil
                 return
             }
+            var didIO = false
+            var inputChecked = false
+            if smoothTarget, (deviceLevel ?? target) >= Double(scale.dimSteps),
+               scale.hardware(at: target) != deviceHardware {
+                guard await readInput(display) else {
+                    targetLevel = nil
+                    return
+                }
+                didIO = true
+                inputChecked = true
+                guard let latest = targetLevel else { return }
+                if !smoothTarget { continue }
+                // Forget the sync level and the hardware level, which the other Mac sets now,
+                // so sync rewrites both when the display shows this Mac again.
+                guard currentInput == thisInput.rawValue else {
+                    targetLevel = nil
+                    lastSynced = nil
+                    deviceHardware = nil
+                    return
+                }
+                target = latest
+            }
             let now = ContinuousClock.now
             let elapsed = Self.seconds(now - lastFrame)
             lastFrame = now
-            let next = smoothTarget ? Self.glide(from: deviceLevel ?? target, to: target, over: elapsed) : target
+            var next = smoothTarget ? Self.glide(from: deviceLevel ?? target, to: target, over: elapsed) : target
+            if inputChecked, let deviceHardware, scale.hardware(at: next) == deviceHardware {
+                let targetHardware = scale.hardware(at: target)
+                if targetHardware > deviceHardware {
+                    next = min(Double(deviceHardware + 1 + scale.dimSteps), target)
+                } else if targetHardware < deviceHardware {
+                    next = max(Double(deviceHardware - 1 + scale.dimSteps), target)
+                }
+            }
             let hardware = scale.hardware(at: next)
             if hardware != deviceHardware {
-                if smoothTarget {
+                if smoothTarget, !inputChecked {
                     guard await readInput(display) else {
                         targetLevel = nil
                         return
                     }
+                    didIO = true
+                    guard targetLevel != nil else { return }
+                    if !smoothTarget { continue }
                     // Forget the sync level and the hardware level, which the other Mac sets now,
                     // so sync rewrites both when the display shows this Mac again.
                     guard currentInput == thisInput.rawValue else {
@@ -391,18 +444,27 @@ final class Controller {
                     fail()
                     return
                 }
+                didIO = true
                 deviceHardware = hardware
                 status = nil
-            } else if next != target {
-                try? await Task.sleep(for: .milliseconds(16))
+                if hardware == 0, (targetLevel ?? target) < Double(scale.dimSteps) {
+                    lastFrame = ContinuousClock.now
+                }
             }
             dimmer.set(scale.gamma(at: next))
             deviceLevel = next
-            if !isDragging {
+            if !isDragging, smoothTarget || targetLevel == next {
                 brightness = scale.fraction(at: next)
             }
             if targetLevel == next {
                 targetLevel = nil
+            }
+            if !didIO, next != target {
+                try? await Task.sleep(
+                    until: frameStart + .milliseconds(16),
+                    tolerance: .milliseconds(2),
+                    clock: .continuous
+                )
             }
         }
     }
@@ -428,8 +490,16 @@ final class Controller {
 
     // MARK: - Brightness sync
 
+    /// Reacts at once to a DisplayServices brightness notification and runs a sync tick.
+    /// Polling in `runSyncLoop()` stays as a fallback when the private symbol is missing.
+    private func builtInChanged() {
+        fastPollingUntil = .now + .seconds(1)
+        Task { await syncTick() }
+    }
+
     /// Polls four times a second, and twenty times a second for a second after the built-in
-    /// brightness changes, so the display follows the brightness keys' animation closely.
+    /// brightness changes. Notifications make the display react at once, and this poll stays
+    /// as a fallback for when the private DisplayServices symbol is missing.
     private func runSyncLoop() async {
         while !Task.isCancelled {
             let fast = ContinuousClock.now < fastPollingUntil
@@ -440,6 +510,9 @@ final class Controller {
 
     /// Copies the built-in panel's brightness through the curve while the display shows this Mac.
     private func syncTick() async {
+        guard !isTicking else { return }
+        isTicking = true
+        defer { isTicking = false }
         guard follow, !isDragging, !needsInputChoice, let level = BuiltInDisplay.brightness() else { return }
         if level != lastBuiltIn {
             lastBuiltIn = level
@@ -481,6 +554,7 @@ final class Controller {
             return false
         }
         currentInput = input.current
+        nextInputCheck = Date.now.addingTimeInterval(5)
         return true
     }
 
