@@ -320,12 +320,30 @@ final class Controller {
     /// Moves the display toward `targetLevel`. Smooth targets ease out in a few DDC writes:
     /// each step covers half the remaining distance, and the last four levels snap,
     /// so a jump from 100 to 33 takes five writes.
+    ///
+    /// Smooth targets come from sync, and every sync step first reads the input, so a step never
+    /// lands after the other Mac takes the display and a failed read never leads to a write.
+    /// The read also paces the steps. Slider drags skip it: they are the user's own choice.
     private func drive() async {
-        while let target = targetLevel {
+        while targetLevel != nil {
             guard let display = await connectedDisplay() else {
                 targetLevel = nil
                 return
             }
+            if smoothTarget {
+                guard await readInput(display) else {
+                    targetLevel = nil
+                    return
+                }
+                // Forget the sync level, so sync rewrites it when the display shows this Mac again.
+                guard currentInput == thisInput.rawValue else {
+                    targetLevel = nil
+                    lastSynced = nil
+                    return
+                }
+            }
+            // The read awaited, so a newer target may have replaced the old one.
+            guard let target = targetLevel else { return }
             let current = deviceLevel ?? target
             let distance = abs(target - current)
             let next: Int
@@ -347,8 +365,6 @@ final class Controller {
             }
             if targetLevel == next {
                 targetLevel = nil
-            } else if smoothTarget {
-                try? await Task.sleep(for: .milliseconds(40))
             }
         }
     }
@@ -384,9 +400,7 @@ final class Controller {
            target == lastSynced || (abs(target - lastSynced) < 2 && target > 0 && target < maxLevel) {
             return
         }
-        // Confirm the input right before every write, so a write never follows the other Mac
-        // taking the display. A failed read never leads to a write.
-        guard await readInput(display), currentInput == thisInput.rawValue else { return }
+        // `drive` confirms the input before each step it writes.
         lastSynced = target
         request(target, smooth: true)
     }
