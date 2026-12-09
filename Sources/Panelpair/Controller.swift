@@ -151,10 +151,12 @@ final class Controller {
             isRunning = true
             updateAppNap()
             observeSystemEvents()
-            BuiltInDisplay.observeChanges { [weak self] in self?.builtInChanged() }
             updateDiscovery()
+            // Sync starts after the first refresh, which finds the display and this Mac's input,
+            // so neither a notification nor the poll can sync before then.
             Task {
                 await refresh()
+                observeBuiltInChanges()
                 await runSyncLoop()
             }
         }
@@ -203,7 +205,7 @@ final class Controller {
         nextDiscovery = .distantPast
         nextInputCheck = .distantPast
         lastSynced = nil
-        BuiltInDisplay.observeChanges { [weak self] in self?.builtInChanged() }
+        observeBuiltInChanges()
         Task {
             try? await Task.sleep(for: .seconds(2))
             await refresh()
@@ -272,7 +274,12 @@ final class Controller {
         let generation = dragGeneration
         guard let luminance = await display.read(.luminance) else { return fail() }
         maxLevel = max(luminance.max, 1)
-        if dragGeneration != generation || writer != nil { return }
+        // A drag or a write during the read makes it stale. Still restore the dimming,
+        // which macOS may have reset after a wake or a display change.
+        if dragGeneration != generation || writer != nil {
+            dimmer.reapply()
+            return
+        }
         deviceHardware = luminance.current
         // The scale dims only at hardware 0. Above it, the other Mac or the display's own menu
         // set the brightness, so stop dimming.
@@ -494,6 +501,12 @@ final class Controller {
     }
 
     // MARK: - Brightness sync
+
+    /// Registers for the built-in display's brightness notifications, again after each display change,
+    /// since the built-in display's ID can change.
+    private func observeBuiltInChanges() {
+        BuiltInDisplay.observeChanges { [weak self] in self?.builtInChanged() }
+    }
 
     /// Reacts at once to a DisplayServices brightness notification and runs a sync tick.
     /// Polling in `runSyncLoop()` stays as a fallback when the private symbol is missing.
