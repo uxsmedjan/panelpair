@@ -8,7 +8,7 @@
 <h1 align="center">Panelpair</h1>
 
 <p align="center">
-  A tiny macOS menu bar app that switches one external display between two Macs<br>
+  A tiny macOS menu bar app that switches one external display between two Macs
   and keeps its brightness in step with your MacBook.
 </p>
 
