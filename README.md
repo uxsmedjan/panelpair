@@ -1,55 +1,147 @@
-# Panelpair
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/icon-dark.png">
+    <img src="docs/icon.png" width="128" height="128" alt="Panelpair app icon">
+  </picture>
+</p>
 
-A minimal macOS menu bar app for one external monitor over DDC/CI. It does two things:
+<h1 align="center">Panelpair</h1>
 
-- Switches the monitor's input between this Mac and another Mac.
-- Sets the monitor's brightness, or makes it follow the built-in display.
+<p align="center">
+  A tiny macOS menu bar app that switches one external display between two Macs<br>
+  and keeps its brightness in step with your MacBook.
+</p>
 
-It has no dependencies. DDC uses Apple's private `IOAVService` I2C functions on Apple Silicon, the same technique as [m1ddc](https://github.com/waydabber/m1ddc). The built-in brightness comes from the private `DisplayServices` framework. A future macOS release can break either.
+<p align="center">
+  macOS 14+ · Apple Silicon · No dependencies · English and Swedish · MIT
+</p>
+
+---
+
+## Features
+
+- **Switch Macs in one click.** Choose which Mac the display shows, right from the menu bar.
+- **Follow MacBook.** The display's brightness tracks the built-in display, including auto-brightness and the brightness keys.
+- **A curve that learns.** Drag the slider while following, and the app remembers how bright you like the display at that level.
+- **Finds the other Mac.** With discovery on, the other Mac appears in the menu by itself, with its own name.
+- **Native and small.** A standard macOS menu with system controls, a template glyph for light and dark menu bars, and a Liquid Glass app icon. About 1,100 lines of Swift with no third-party code.
 
 ## Requirements
 
-- Apple Silicon Mac with macOS 14 or later, and Xcode or the Swift toolchain.
-- DDC/CI turned on in the monitor's own menu.
+- A Mac with Apple Silicon and macOS 14 or later. Panelpair is developed on macOS 27.
+- Xcode 26 or later to build, for the Icon Composer icon and the String Catalog.
+- A display that supports DDC/CI, with DDC/CI turned on in the display's own menu.
 
-## Build and run
+## Install
 
-```sh
-./build.sh
-open build/Panelpair.app
-```
-
-`./build.sh --install` also replaces `/Applications/Panelpair.app` and restarts it. Use that path for a Login Item, since every build deletes `build/`.
-
-`build/Panelpair.app/Contents/MacOS/Panelpair --probe` prints the display name, display identity, brightness, contrast, input and built-in brightness without starting the UI.
-
-## Icons
-
-The menu bar glyph, a display whose left half is filled, is drawn in code (`Glyph.swift`) as a template image, so macOS tints it for light and dark menu bars and the selected state. The app icon is an Icon Composer document, `Resources/AppIcon.icon`, with the same motif as an SVG layer on the system blue gradient. `build.sh` compiles it with `actool` into `Assets.car`, from which macOS 26 and later pick the light, dark, tinted or clear rendition to match the system's icon style, plus `AppIcon.icns` for older systems. Preview a rendition with Icon Composer's `ictool`:
+There is no prebuilt release yet, so build it from source:
 
 ```sh
-"/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" Resources/AppIcon.icon \
-    --export-image --output-file dark.png --platform macOS --rendition Dark --width 256 --height 256 --scale 2
+git clone https://github.com/uxsmedjan/panelpair.git
+cd panelpair
+./build.sh --install
 ```
 
-The app has no Dock icon, since `LSUIElement` marks it as a menu bar app.
+`--install` builds the app, copies it to `/Applications` and starts it. To start Panelpair at login, add `/Applications/Panelpair.app` under **System Settings › General › Login Items**. Panelpair lives only in the menu bar and has no Dock icon.
 
-## Inputs
+## Using it
 
-The app writes MCCS VCP `0x60`: DisplayPort `15`, USB-C `16`, HDMI 1 `17`, HDMI 2 `18`. Under **Inställningar** in the menu, choose this Mac's input. On first launch the app takes the current input as this Mac's input.
+Click the display glyph in the menu bar.
 
-## The other Mac
+| Menu item | What it does |
+| --- | --- |
+| Brightness slider | Sets the display's brightness. |
+| **Follow MacBook** | Makes the display follow the built-in display's brightness. |
+| *Your Macs* | The checked Mac is the one the display shows. Choose the other to switch. |
+| **Settings › This Mac's Input** | The display input this Mac is connected to. Picked automatically on first launch. |
+| **Settings › Find Other Macs on This Network** | Turns discovery of the other Mac on or off. Off by default. |
+| **Settings › Reset Brightness Curve** | Forgets what the curve has learned. |
 
-A monitor cannot report what is connected to its other inputs, so the Macs find each other on the local network instead. Each Mac running Panelpair advertises a Bonjour service, `_panelpair._tcp`, while it is connected to a monitor. Its TXT record carries the Mac's name, its input and a display identity: the first 8 bytes of a SHA-256 hash of the monitor's manufacturer and serial number, so the serial number never leaves the Mac. No connection is ever opened.
+The menu is in English, or in Swedish when Swedish comes first in your language settings. You can also pick a language for Panelpair alone under **System Settings › General › Language & Region › Applications**.
 
-The menu shows the other Mac only while a Mac with the same display identity is found. Its name and input come from that Mac. macOS asks once for permission to use the local network; without it, the menu shows only this Mac.
+### Two Macs, one display
 
-DDC reports the active input on every input, so a Mac that starts for the first time while the monitor shows the other Mac guesses the other Mac's input. When another Mac on the same display already claims a guessed input, this Mac stops advertising and syncing, and the menu asks you to pick its input under **Inställningar**. An input you pick is never overridden.
+1. Connect both Macs to the display, each to its own input.
+2. Install Panelpair on both Macs.
+3. On both Macs, turn on **Settings › Find Other Macs on This Network**.
+4. Allow local network access when macOS asks.
+5. If the menu asks you to choose this Mac's input, pick it under **Settings › This Mac's Input**.
 
-## Brightness sync
+The other Mac then appears in the menu while it runs Panelpair on the same network.
 
-With **Följ MacBooken** checked in the menu, the app reads the built-in brightness four times a second and maps it through a curve. The default curve is `level^1.6`, an estimate of how the built-in slider relates to the monitor's scale. Dragging the brightness slider while following stores a point at the current built-in level, so the curve learns your preference. Between points the curve runs straight; beyond them it scales the default curve. **Återställ ljusstyrkekurvan** under **Inställningar** clears the points.
+## How it works
 
-Large changes ease out over a few DDC writes, each covering half the remaining distance. Sync only writes while the monitor shows this Mac, so two Macs running the app do not fight over the monitor.
+**DDC/CI.** Panelpair talks to the display over DDC/CI with Apple's private `IOAVService` I²C functions, the technique [m1ddc](https://github.com/waydabber/m1ddc) uses. It reads and writes two MCCS controls: brightness (VCP `0x10`) and input source (VCP `0x60`).
 
-While following, the app opts out of App Nap, which otherwise slows the sync loop to about 1.8 s. After the Mac or its screens wake, or when displays change, the app finds the monitor again and rewrites the current level.
+| Input | VCP `0x60` value |
+| --- | --- |
+| DisplayPort | 15 |
+| USB-C | 16 |
+| HDMI 1 | 17 |
+| HDMI 2 | 18 |
+
+**Brightness sync.** While following, the app reads the built-in brightness four times a second through the private `DisplayServices` framework. It maps that level through a curve: `level^1.6` by default, an estimate rather than a measurement, plus any points you have taught it. Large changes ease in over a few writes, and the app writes only while the display shows this Mac, so two Macs never fight over it. It opts out of App Nap while following, which would otherwise delay the sync by up to two seconds, and it finds the display again after sleep or when displays change.
+
+**Finding the other Mac.** A display cannot report what is connected to its other inputs, so the Macs find each other with Bonjour instead. Each Mac advertises a `_panelpair._tcp` service whose TXT record carries its name, its input and a display identity. That identity is the first 8 bytes of a SHA-256 hash of the display's manufacturer and serial number. The Macs never open a connection to each other.
+
+DDC reports the active input on every input. A Mac that starts for the first time while the display shows the other Mac would therefore guess the other Mac's input. When another Mac already claims a guessed input, Panelpair stops syncing and asks you to choose. An input you choose is never overridden.
+
+## Privacy
+
+Panelpair collects nothing and contacts no server. Network discovery is off until you turn it on. While it is on, Panelpair announces this Mac's name, its input number and the hashed display identity to every device on the local network, including public Wi-Fi. The display's serial number never leaves the Mac.
+
+## Compatibility
+
+Panelpair is tested on one setup: an Acer Predator XB323QK NV connected over USB-C (DisplayPort Alt Mode) to a MacBook Pro with M5, on macOS 27.2. DDC support varies between displays, cables and docks. If Panelpair works, or doesn't, with your display, an issue that names the model and connection helps others.
+
+## Troubleshooting
+
+- **"The display isn't responding."** Turn on DDC/CI in the display's menu. Then try a direct cable instead of a dock or adapter, since many docks don't pass DDC through.
+- **The other Mac doesn't appear.**
+  1. Check that discovery is on in Panelpair on both Macs.
+  2. Check that both Macs are on the same network.
+  3. Check that Panelpair may use the local network under **System Settings › Privacy & Security › Local Network**.
+  4. Run `/Applications/Panelpair.app/Contents/MacOS/Panelpair --probe` on both Macs and compare the `identity` line. If the display reports a different identity on each input, the Macs cannot match it.
+- **The wrong Mac is checked.** Choose the correct input under **Settings › This Mac's Input**.
+- **The app icon looks blank in Finder or the Apps view.** Run `./build.sh --install` again. It re-registers the app with Launch Services.
+
+## Limitations
+
+- Panelpair relies on private Apple APIs. A future macOS release can break DDC or brightness sync.
+- It works on Apple Silicon only, and with one external display.
+- It switches between DisplayPort, USB-C, HDMI 1 and HDMI 2. Displays that number their inputs differently are not supported.
+
+## Development
+
+```sh
+./build.sh            # build build/Panelpair.app
+./build.sh --install  # also replace /Applications/Panelpair.app and restart it
+build/Panelpair.app/Contents/MacOS/Panelpair --probe  # print what the app sees, without the UI
+```
+
+| Path | Contents |
+| --- | --- |
+| `Sources/Panelpair/DDC.swift` | DDC/CI over `IOAVService` and the display identity |
+| `Sources/Panelpair/Controller.swift` | State, brightness sync, input switching and discovery |
+| `Sources/Panelpair/BrightnessCurve.swift` | The learned brightness curve |
+| `Sources/Panelpair/PeerDiscovery.swift` | Bonjour advertising and browsing |
+| `Sources/Panelpair/StatusMenu.swift` | The menu and the brightness slider |
+| `Sources/Panelpair/Glyph.swift` | The menu bar glyph, drawn in code |
+| `Resources/AppIcon.icon` | The app icon as an Icon Composer document |
+| `Resources/Localizable.xcstrings` | The String Catalog, English source with Swedish |
+
+`build.sh` compiles the icon with `actool` and the strings with `xcstringstool`. To preview an icon rendition, run Icon Composer's `ictool`:
+
+```sh
+"/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" \
+    Resources/AppIcon.icon --export-image --output-file dark.png \
+    --platform macOS --rendition Dark --width 256 --height 256 --scale 2
+```
+
+## Credits
+
+The DDC/CI approach follows [m1ddc](https://github.com/waydabber/m1ddc) by waydabber. Panelpair reimplements it in Swift and copies no code. The control codes come from the VESA Monitor Control Command Set (MCCS).
+
+## License
+
+Panelpair is released under the [MIT License](LICENSE).
