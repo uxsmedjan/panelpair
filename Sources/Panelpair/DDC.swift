@@ -18,7 +18,9 @@ final class DDCDisplay: @unchecked Sendable {
     /// sending the serial number itself over the network.
     let identity: String?
     private let service: CFTypeRef
-    private let queue = DispatchQueue(label: "Panelpair.ddc")
+    private let queue = DispatchQueue(label: "Panelpair.ddc", qos: .userInteractive)
+    /// Tracks the earliest time the host may send the next DDC/CI message. Only `queue` reads and writes this property.
+    private var nextMessageAllowed = DispatchTime.now()
 
     private static let chipAddress: UInt32 = 0x37
     private static let hostAddress: UInt32 = 0x51
@@ -89,12 +91,15 @@ final class DDCDisplay: @unchecked Sendable {
 
     // MARK: - Blocking I/O, called only on `queue`
 
-    /// Waits 50 ms after the write, as DDC/CI asks of the host before its next message.
-    /// Measured, a read sent sooner failed about every other time and cost a retry of 120 ms.
+    /// Sends a VCP write and schedules a 50 ms DDC/CI cooldown for the next message.
+    /// The display needs 50 ms after a write before it accepts another message; waiting on the next
+    /// message lets the write return right after `send` finishes. In measurements, a read sent sooner
+    /// failed about every other time and cost a 120 ms retry.
     private func writeBlocking(_ code: VCP, _ value: Int) -> Bool {
         let value = min(max(value, 0), 0xFFFF)
+        waitForBus()
         let sent = send([0x84, 0x03, code.rawValue, UInt8(value >> 8), UInt8(value & 0xFF)])
-        usleep(50_000)
+        nextMessageAllowed = .now() + .milliseconds(50)
         return sent
     }
 
@@ -102,12 +107,14 @@ final class DDCDisplay: @unchecked Sendable {
         guard let read = Symbols.read else { return nil }
         for attempt in 0..<4 {
             if attempt > 0 { usleep(50_000) }
+            waitForBus()
             guard send([0x82, 0x01, code.rawValue]) else { continue }
             usleep(50_000)
             var reply = [UInt8](repeating: 0, count: 12)
             let status = reply.withUnsafeMutableBytes {
                 read(service, Self.chipAddress, Self.hostAddress, $0.baseAddress!, UInt32($0.count))
             }
+            nextMessageAllowed = .now() + .milliseconds(10)
             // Reply: source 0x6E, length 0x88, opcode 0x02, result, VCP, type, max hi/lo, current hi/lo, checksum.
             guard status == kIOReturnSuccess,
                   reply[0] == 0x6E, reply[1] == 0x88, reply[2] == 0x02, reply[4] == code.rawValue,
@@ -120,19 +127,28 @@ final class DDCDisplay: @unchecked Sendable {
         return nil
     }
 
-    /// Sends one DDC/CI message with its checksum, twice with a 10 ms gap as m1ddc does.
+    /// Sends one DDC/CI message with its checksum twice and sleeps 10 ms only between the first and second send, as m1ddc does.
+    /// Callers enforce bus spacing with `waitForBus()`, so this method never sleeps before the first send.
     private func send(_ payload: [UInt8]) -> Bool {
         guard let write = Symbols.write else { return false }
         var packet = payload
         packet.append(payload.reduce(UInt8(0x6E ^ 0x51), ^))
-        for _ in 0..<2 {
-            usleep(10_000)
+        for attempt in 0..<2 {
+            if attempt > 0 { usleep(10_000) }
             let status = packet.withUnsafeMutableBytes {
                 write(service, Self.chipAddress, Self.hostAddress, $0.baseAddress!, UInt32($0.count))
             }
             if status != kIOReturnSuccess { return false }
         }
         return true
+    }
+
+    /// Sleeps for the time left until `nextMessageAllowed`, or returns at once when that time has passed.
+    private func waitForBus() {
+        let now = DispatchTime.now()
+        guard nextMessageAllowed > now else { return }
+        let remainingMicroseconds = (nextMessageAllowed.uptimeNanoseconds - now.uptimeNanoseconds + 999) / 1_000
+        usleep(useconds_t(clamping: remainingMicroseconds))
     }
 
     // MARK: - Registry helpers
