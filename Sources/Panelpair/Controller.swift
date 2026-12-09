@@ -196,7 +196,8 @@ final class Controller {
     }
 
     /// Drops the display handle and refreshes after a short pause, since a waking monitor
-    /// ignores DDC for a moment. Clearing `lastSynced` makes sync write the current level again.
+    /// ignores DDC for a moment. Clearing `lastSynced` and `deviceHardware` makes sync write
+    /// the current level again, since the display's own menu or the other Mac may have changed it.
     /// macOS resets gamma tables after these events, and `refresh` dims the display again
     /// once it answers, so the dimming never lands on a display that Panelpair does not control.
     /// Re-registers built-in brightness notifications in case the built-in display's ID changed.
@@ -205,6 +206,7 @@ final class Controller {
         nextDiscovery = .distantPast
         nextInputCheck = .distantPast
         lastSynced = nil
+        deviceHardware = nil
         observeBuiltInChanges()
         Task {
             try? await Task.sleep(for: .seconds(2))
