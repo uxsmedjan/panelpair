@@ -57,6 +57,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         // Show cached state at once, then the display's current values once DDC answers.
         Task {
             await controller.refresh()
+            // The refresh may have found the display, so sync need not wait out its nap.
+            controller.wake()
             update()
         }
     }

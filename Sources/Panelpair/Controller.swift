@@ -584,7 +584,7 @@ final class Controller {
     }
 
     /// Wakes the sync loop to tick at once, without losing requests that arrive mid-tick.
-    private func wake() {
+    func wake() {
         wakeRequested = true
         nap?.cancel()
     }
