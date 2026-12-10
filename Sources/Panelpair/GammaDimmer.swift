@@ -14,6 +14,7 @@ final class GammaDimmer {
     private(set) var factor = 1.0
 
     private var displayIDs: [CGDirectDisplayID] = []
+    private var cachedDisplay: (id: CGDirectDisplayID, capacity: UInt32, until: ContinuousClock.Instant)?
     private var baseline = Table()
     private var applied = Table()
     private var current = Table()
@@ -28,20 +29,47 @@ final class GammaDimmer {
 
     /// Applies the wanted factor again, for example after macOS reset the table.
     func reapply() {
+        cachedDisplay = nil
         apply()
     }
 
     private func apply() {
-        guard let id = externalDisplay(), current.read(from: id) else { return }
+        guard let target = displayTarget() else { return }
+        guard current.read(from: target.id, capacity: target.capacity) else {
+            cachedDisplay = nil
+            return
+        }
         // A table that differs from the one the dimmer set is new: macOS reset it, or the display changed.
-        if baseline.count == 0 || baseline.display != id || applied.count == 0 || !applied.matches(current) {
+        if baseline.count == 0 || baseline.display != target.id || applied.count == 0 || !applied.matches(current) {
             swap(&baseline, &current)
         }
         // Install even a change within the tolerance of `matches`, or a glide would stop short of 1.
         wanted.scale(from: baseline, by: factor)
         if wanted.install() {
             swap(&applied, &wanted)
+        } else {
+            cachedDisplay = nil
         }
+    }
+
+    /// Returns the active external display and its table capacity, reusing a recent lookup
+    /// for 250 ms so glide frames do not query CoreGraphics 60 times a second.
+    private func displayTarget() -> (id: CGDirectDisplayID, capacity: UInt32)? {
+        let now = ContinuousClock.now
+        if let cached = cachedDisplay, now < cached.until {
+            return (cached.id, cached.capacity)
+        }
+        guard let id = externalDisplay() else {
+            cachedDisplay = nil
+            return nil
+        }
+        let capacity = CGDisplayGammaTableCapacity(id)
+        guard capacity > 0 else {
+            cachedDisplay = nil
+            return nil
+        }
+        cachedDisplay = (id: id, capacity: capacity, until: now + .milliseconds(250))
+        return (id, capacity)
     }
 
     /// The only active external display, or nil with none, several, or a mirrored display.
@@ -71,8 +99,7 @@ final class GammaDimmer {
         var green: [CGGammaValue] = []
         var blue: [CGGammaValue] = []
 
-        mutating func read(from display: CGDirectDisplayID) -> Bool {
-            let capacity = CGDisplayGammaTableCapacity(display)
+        mutating func read(from display: CGDirectDisplayID, capacity: UInt32) -> Bool {
             guard capacity > 0 else { return false }
             ensureCapacity(Int(capacity))
             var sampleCount: UInt32 = 0
