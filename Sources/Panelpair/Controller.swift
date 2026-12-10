@@ -116,6 +116,10 @@ final class Controller {
     @ObservationIgnored private var targetLevel: Double?
     @ObservationIgnored private var smoothTarget = false
     @ObservationIgnored private var writer: Task<Void, Never>?
+    /// Runs while an input switch waits for the display to confirm it. Sync rests meanwhile.
+    @ObservationIgnored private var switcher: Task<Void, Never>?
+    /// When the display stopped answering, or nil while it answers.
+    @ObservationIgnored private var silentSince: ContinuousClock.Instant?
     @ObservationIgnored private var isDragging = false
     @ObservationIgnored private var dragGeneration = 0
     @ObservationIgnored private var lastSynced: Double?
@@ -206,6 +210,7 @@ final class Controller {
         display = nil
         nextDiscovery = .distantPast
         nextInputCheck = .distantPast
+        silentSince = nil
         lastSynced = nil
         deviceHardware = nil
         observeBuiltInChanges()
@@ -295,7 +300,6 @@ final class Controller {
         if targetLevel == nil, !isDragging, let deviceLevel {
             brightness = scale.fraction(at: deviceLevel)
         }
-        // A failed read has already set the error line through `fail()`, so keep it.
         guard await readInput(display) else { return }
         // On first run, guess that the display shows this Mac. `updatePeer` takes the guess back
         // if another Mac on the same display already claims that input.
@@ -305,7 +309,6 @@ final class Controller {
             thisInput = source
             updatePeer()
         }
-        status = nil
     }
 
     // MARK: - Manual brightness
@@ -356,14 +359,31 @@ final class Controller {
         lastSynced = nil
         // The other Mac sets the hardware level while it has the display.
         deviceHardware = nil
-        Task {
-            guard let display = await connectedDisplay() else { return }
-            if await display.write(.input, input) {
-                currentInput = input
-                status = nil
-            } else {
-                fail()
-            }
+        // Stop a sync glide, so it neither disturbs the switch nor writes after it.
+        targetLevel = nil
+        silentSince = nil
+        switcher?.cancel()
+        switcher = Task {
+            await switchInput(to: input)
+            if !Task.isCancelled { switcher = nil }
+        }
+    }
+
+    /// Writes the input and reads it back, since a display can drop the command without an error.
+    /// A display that is busy switching gives no reply, so only a reply with another input
+    /// counts as a dropped command. `currentInput` ends as what the display reports.
+    private func switchInput(to input: Int) async {
+        guard let display = await connectedDisplay() else { return }
+        for _ in 0..<3 {
+            if Task.isCancelled { return }
+            if await display.write(.input, input) { currentInput = input }
+            repeat {
+                try? await Task.sleep(for: .seconds(1.5))
+                if Task.isCancelled { return }
+                if await readInput(display) { break }
+            } while self.display != nil
+            // Without a display, `fail` has given up and reported the error.
+            if self.display == nil || currentInput == input { return }
         }
     }
 
@@ -472,7 +492,7 @@ final class Controller {
                 }
                 didIO = true
                 deviceHardware = hardware
-                status = nil
+                answered()
                 if hardware == 0, (targetLevel ?? target) < Double(scale.dimSteps) {
                     lastFrame = ContinuousClock.now
                 }
@@ -545,7 +565,7 @@ final class Controller {
         guard !isTicking else { return }
         isTicking = true
         defer { isTicking = false }
-        guard follow, !isDragging, !needsInputChoice, let level = BuiltInDisplay.brightness() else { return }
+        guard follow, !isDragging, !needsInputChoice, switcher == nil, let level = BuiltInDisplay.brightness() else { return }
         if level != lastBuiltIn {
             lastBuiltIn = level
             fastPollingUntil = .now + .seconds(1)
@@ -564,7 +584,7 @@ final class Controller {
         }
         // Forget the last write and the hardware level while the display shows the other Mac,
         // so sync writes both again on return.
-        guard currentInput == thisInput.rawValue else {
+        guard currentInput == thisInput.rawValue, switcher == nil else {
             lastSynced = nil
             deviceHardware = nil
             return
@@ -591,6 +611,7 @@ final class Controller {
             return false
         }
         currentInput = input.current
+        answered()
         nextInputCheck = Date.now.addingTimeInterval(5)
         return true
     }
@@ -615,15 +636,31 @@ final class Controller {
         return display
     }
 
-    /// Drops the connection so the next call finds the display again, for example after a reconnect.
-    /// Forgetting the hardware level and the last sync value makes the next tick retry the write.
-    /// The dimming stops until a write succeeds, so it never stays on a display that does not answer. The advertisement stays,
-    /// because a failed DDC call does not mean the display is gone.
+    /// How long a display may stay silent before that counts as an error. A display that changes
+    /// input can ignore DDC for about ten seconds, on both Macs.
+    private static let silenceLimit = Duration.seconds(15)
+
+    /// Notes that the display answered.
+    private func answered() {
+        silentSince = nil
+        status = nil
+    }
+
+    /// Handles a DDC call without an answer. Forgetting the hardware level and the last sync value
+    /// makes the next tick retry the write.
+    ///
+    /// After `silenceLimit` without any answer, it also drops the connection, so the next call finds
+    /// the display again, and stops the dimming until a write succeeds, so it never stays on a display
+    /// that does not answer. The advertisement stays, because a failed DDC call does not mean
+    /// the display is gone.
     private func fail() {
-        display = nil
         deviceHardware = nil
-        dimmer.set(1)
         lastSynced = nil
+        let since = silentSince ?? .now
+        silentSince = since
+        guard since.duration(to: .now) >= Self.silenceLimit else { return }
+        display = nil
+        dimmer.set(1)
         status = String(localized: "The display isn't responding. Check that DDC/CI is on.")
     }
 }
