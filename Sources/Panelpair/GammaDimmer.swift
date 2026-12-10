@@ -13,8 +13,11 @@ final class GammaDimmer {
     /// The wanted factor, from `BrightnessScale.floor` to 1.
     private(set) var factor = 1.0
 
-    private var baseline: Table?
-    private var applied: Table?
+    private var displayIDs: [CGDirectDisplayID] = []
+    private var baseline = Table()
+    private var applied = Table()
+    private var current = Table()
+    private var wanted = Table()
 
     func set(_ factor: Double) {
         let factor = min(max(factor, BrightnessScale.floor), 1)
@@ -29,68 +32,110 @@ final class GammaDimmer {
     }
 
     private func apply() {
-        guard let id = Self.externalDisplay(), let current = Table(display: id) else { return }
+        guard let id = externalDisplay(), current.read(from: id) else { return }
         // A table that differs from the one the dimmer set is new: macOS reset it, or the display changed.
-        if baseline?.display != id || applied.map({ !$0.matches(current) }) ?? true {
-            baseline = current
+        if baseline.count == 0 || baseline.display != id || applied.count == 0 || !applied.matches(current) {
+            swap(&baseline, &current)
         }
-        guard let baseline else { return }
         // Install even a change within the tolerance of `matches`, or a glide would stop short of 1.
-        let wanted = baseline.scaled(by: factor)
+        wanted.scale(from: baseline, by: factor)
         if wanted.install() {
-            applied = wanted
+            swap(&applied, &wanted)
         }
     }
 
     /// The only active external display, or nil with none, several, or a mirrored display.
-    private static func externalDisplay() -> CGDirectDisplayID? {
+    private func externalDisplay() -> CGDirectDisplayID? {
         var count: UInt32 = 0
         guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return nil }
-        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return nil }
-        let external = ids.prefix(Int(count)).filter { CGDisplayIsBuiltin($0) == 0 }
-        guard external.count == 1, let id = external.first, CGDisplayIsInMirrorSet(id) == 0 else { return nil }
+        let needed = Int(count)
+        if displayIDs.count < needed {
+            displayIDs = [CGDirectDisplayID](repeating: 0, count: needed)
+        }
+        guard CGGetActiveDisplayList(count, &displayIDs, &count) == .success else { return nil }
+        var found: CGDirectDisplayID?
+        for i in 0..<Int(count) {
+            let id = displayIDs[i]
+            guard CGDisplayIsBuiltin(id) == 0 else { continue }
+            if found != nil { return nil }
+            found = id
+        }
+        guard let id = found, CGDisplayIsInMirrorSet(id) == 0 else { return nil }
         return id
     }
 
     private struct Table {
-        let display: CGDirectDisplayID
-        var red: [CGGammaValue]
-        var green: [CGGammaValue]
-        var blue: [CGGammaValue]
+        var display: CGDirectDisplayID = 0
+        var count = 0
+        var red: [CGGammaValue] = []
+        var green: [CGGammaValue] = []
+        var blue: [CGGammaValue] = []
 
-        init?(display: CGDirectDisplayID) {
+        mutating func read(from display: CGDirectDisplayID) -> Bool {
             let capacity = CGDisplayGammaTableCapacity(display)
-            guard capacity > 0 else { return nil }
-            var red = [CGGammaValue](repeating: 0, count: Int(capacity))
-            var green = red
-            var blue = red
-            var count: UInt32 = 0
-            guard CGGetDisplayTransferByTable(display, capacity, &red, &green, &blue, &count) == .success,
-                  count > 0 else { return nil }
+            guard capacity > 0 else { return false }
+            ensureCapacity(Int(capacity))
+            var sampleCount: UInt32 = 0
+            guard CGGetDisplayTransferByTable(display, capacity, &red, &green, &blue, &sampleCount) == .success,
+                  sampleCount > 0, Int(sampleCount) <= red.count else { return false }
             self.display = display
-            self.red = Array(red.prefix(Int(count)))
-            self.green = Array(green.prefix(Int(count)))
-            self.blue = Array(blue.prefix(Int(count)))
+            self.count = Int(sampleCount)
+            return true
         }
 
-        func scaled(by factor: Double) -> Table {
-            var table = self
+        mutating func scale(from source: Table, by factor: Double) {
+            ensureCapacity(source.count)
+            display = source.display
+            count = source.count
             let factor = CGGammaValue(factor)
-            table.red = red.map { $0 * factor }
-            table.green = green.map { $0 * factor }
-            table.blue = blue.map { $0 * factor }
-            return table
+            Self.scaleChannel(from: source.red, into: &red, count: count, by: factor)
+            Self.scaleChannel(from: source.green, into: &green, count: count, by: factor)
+            Self.scaleChannel(from: source.blue, into: &blue, count: count, by: factor)
         }
 
         /// Equal within the precision macOS keeps when it stores a table.
         func matches(_ other: Table) -> Bool {
-            display == other.display && red.count == other.red.count
-                && zip(red + green + blue, other.red + other.green + other.blue).allSatisfy { abs($0 - $1) < 0.002 }
+            display == other.display && count == other.count
+                && Self.channelsMatch(red, other.red, count: count)
+                && Self.channelsMatch(green, other.green, count: count)
+                && Self.channelsMatch(blue, other.blue, count: count)
         }
 
         func install() -> Bool {
-            CGSetDisplayTransferByTable(display, UInt32(red.count), red, green, blue) == .success
+            CGSetDisplayTransferByTable(display, UInt32(count), red, green, blue) == .success
+        }
+
+        private mutating func ensureCapacity(_ capacity: Int) {
+            if red.count < capacity {
+                red = [CGGammaValue](repeating: 0, count: capacity)
+                green = [CGGammaValue](repeating: 0, count: capacity)
+                blue = [CGGammaValue](repeating: 0, count: capacity)
+            }
+        }
+
+        private static func scaleChannel(
+            from source: [CGGammaValue], into destination: inout [CGGammaValue], count: Int, by factor: CGGammaValue
+        ) {
+            source.withUnsafeBufferPointer { src in
+                destination.withUnsafeMutableBufferPointer { dst in
+                    for i in 0..<count {
+                        dst[i] = src[i] * factor
+                    }
+                }
+            }
+        }
+
+        private static func channelsMatch(_ a: [CGGammaValue], _ b: [CGGammaValue], count: Int) -> Bool {
+            a.withUnsafeBufferPointer { lhs in
+                b.withUnsafeBufferPointer { rhs in
+                    for i in 0..<count {
+                        if !(abs(lhs[i] - rhs[i]) < 0.002) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+            }
         }
     }
 }
