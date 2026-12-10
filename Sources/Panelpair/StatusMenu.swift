@@ -53,6 +53,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         guard menu === self.menu else { return }
+        controller.isMenuOpen = true
         // Show cached state at once, then the display's current values once DDC answers.
         Task {
             await controller.refresh()
@@ -64,6 +65,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         guard menu === self.menu else { return }
         controller.endBrightnessDrag()
+        controller.isMenuOpen = false
     }
 
     // MARK: - Building

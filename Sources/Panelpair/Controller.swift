@@ -30,7 +30,16 @@ enum Side: Hashable {
 final class Controller {
     private(set) var displayName: String?
     /// Brightness shown in the menu, as a fraction of `scale`: software dimming, then the hardware range.
+    /// Updated only while the menu is open so SwiftUI does not re-render a hidden slider on every glide frame.
     private(set) var brightness: Double = 0
+    /// Whether the main menu is open and displaying `brightness`.
+    @ObservationIgnored var isMenuOpen = false {
+        didSet {
+            if isMenuOpen, brightness != currentBrightness {
+                brightness = currentBrightness
+            }
+        }
+    }
     private(set) var currentInput: Int?
     private(set) var status: String?
 
@@ -110,6 +119,14 @@ final class Controller {
     @ObservationIgnored private let dimmer = GammaDimmer()
     /// The display's maximum hardware brightness level.
     @ObservationIgnored private var maxLevel = 100
+    /// Live brightness on `scale`, forwarded to `brightness` only while the menu is open.
+    @ObservationIgnored private var currentBrightness = 0.0 {
+        didSet {
+            if isMenuOpen, brightness != currentBrightness {
+                brightness = currentBrightness
+            }
+        }
+    }
     /// The level on `scale` that the display shows, and the hardware part of it.
     @ObservationIgnored private var deviceLevel: Double?
     @ObservationIgnored private var deviceHardware: Int?
@@ -298,7 +315,7 @@ final class Controller {
         dimmer.reapply()
         deviceLevel = scale.level(hardware: luminance.current, gamma: dimmer.factor)
         if targetLevel == nil, !isDragging, let deviceLevel {
-            brightness = scale.fraction(at: deviceLevel)
+            currentBrightness = scale.fraction(at: deviceLevel)
         }
         guard await readInput(display) else { return }
         // On first run, guess that the display shows this Mac. `updatePeer` takes the guess back
@@ -317,8 +334,8 @@ final class Controller {
     func dragBrightness(to value: Double) {
         isDragging = true
         dragGeneration += 1
-        brightness = min(max(value, 0), 1)
-        let level = scale.level(fraction: brightness)
+        currentBrightness = min(max(value, 0), 1)
+        let level = scale.level(fraction: currentBrightness)
         if scale.hardware(at: level) == 0, deviceHardware == 0 {
             dimmer.set(scale.gamma(at: level))
             deviceLevel = level
@@ -332,7 +349,7 @@ final class Controller {
         guard isDragging else { return }
         isDragging = false
         guard follow, !curveNeedsConversion, let level = BuiltInDisplay.brightness() else { return }
-        curve.learn(level: level, value: brightness)
+        curve.learn(level: level, value: currentBrightness)
         lastSynced = scale.level(fraction: curve.value(at: level))
     }
 
@@ -500,7 +517,7 @@ final class Controller {
             dimmer.set(scale.gamma(at: next))
             deviceLevel = next
             if !isDragging, smoothTarget || targetLevel == next {
-                brightness = scale.fraction(at: next)
+                currentBrightness = scale.fraction(at: next)
             }
             if targetLevel == next {
                 targetLevel = nil
