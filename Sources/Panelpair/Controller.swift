@@ -612,7 +612,9 @@ final class Controller {
     }
 
     /// Drives `syncTick()` on demand when woken, or after `napDuration()` when idle.
+    /// Spaces ticks by at least 33 ms so notification bursts collapse into one tick.
     private func runSyncLoop() async {
+        var lastTick: ContinuousClock.Instant?
         while !Task.isCancelled {
             if !wakeRequested {
                 napIsStale = false
@@ -625,6 +627,18 @@ final class Controller {
                 self.nap = nil
                 if napIsStale, !wakeRequested { continue }
             }
+            if let lastTick {
+                let nextTick = lastTick + .milliseconds(33)
+                if ContinuousClock.now < nextTick {
+                    try? await Task.sleep(
+                        until: nextTick,
+                        tolerance: .milliseconds(5),
+                        clock: .continuous
+                    )
+                    if Task.isCancelled { break }
+                }
+            }
+            lastTick = ContinuousClock.now
             wakeRequested = false
             await syncTick()
         }
