@@ -595,8 +595,8 @@ final class Controller {
         nap?.cancel()
     }
 
-    /// How long the sync loop waits before its next tick. With notifications, idle stays quiet
-    /// while keeping a slow poll for brightness keys, the 5-second input check, and display discovery.
+    /// How long the sync loop waits before its next tick. Notifications cover brightness changes,
+    /// the brightness keys included, so the loop wakes only for the 5-second input check and discovery.
     private func napDuration() -> Duration {
         guard hasNotifications else {
             return .milliseconds(ContinuousClock.now < fastPollingUntil ? 50 : 250)
@@ -611,7 +611,7 @@ final class Controller {
         if lastSynced == nil, currentInput == thisInput.rawValue, switcher == nil {
             return .milliseconds(250)
         }
-        let untilCheck = min(max(nextInputCheck.timeIntervalSinceNow, 0.25), 1.0)
+        let untilCheck = min(max(nextInputCheck.timeIntervalSinceNow, 0.25), 5.0)
         return .seconds(untilCheck)
     }
 
