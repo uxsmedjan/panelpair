@@ -63,6 +63,7 @@ final class Controller {
             defaults.set(follow, forKey: Keys.follow)
             lastSynced = nil
             if isRunning { updateAppNap() }
+            wake()
         }
     }
 
@@ -70,6 +71,7 @@ final class Controller {
         didSet {
             defaults.set(thisInput.rawValue, forKey: Keys.thisInput)
             advertise()
+            wake()
         }
     }
 
@@ -139,10 +141,19 @@ final class Controller {
     @ObservationIgnored private var silentSince: ContinuousClock.Instant?
     @ObservationIgnored private var isDragging = false
     @ObservationIgnored private var dragGeneration = 0
-    @ObservationIgnored private var lastSynced: Double?
+    @ObservationIgnored private var lastSynced: Double? {
+        didSet {
+            if oldValue != nil, lastSynced == nil {
+                reschedule()
+            }
+        }
+    }
     @ObservationIgnored private var lastBuiltIn: Double?
     @ObservationIgnored private var fastPollingUntil = ContinuousClock.now
-    @ObservationIgnored private var isTicking = false
+    @ObservationIgnored private var hasNotifications = false
+    @ObservationIgnored private var nap: Task<Void, Never>?
+    @ObservationIgnored private var wakeRequested = false
+    @ObservationIgnored private var napIsStale = false
     @ObservationIgnored private var nextInputCheck = Date.distantPast
     @ObservationIgnored private var nextDiscovery = Date.distantPast
     @ObservationIgnored private var isRunning = false
@@ -231,9 +242,11 @@ final class Controller {
         lastSynced = nil
         deviceHardware = nil
         observeBuiltInChanges()
+        wake()
         Task {
             try? await Task.sleep(for: .seconds(2))
             await refresh()
+            wake()
         }
     }
 
@@ -280,6 +293,7 @@ final class Controller {
             needsInputChoice = conflict
             lastSynced = nil
             advertise()
+            wake()
         }
     }
 
@@ -348,6 +362,7 @@ final class Controller {
     func endBrightnessDrag() {
         guard isDragging else { return }
         isDragging = false
+        defer { wake() }
         guard follow, !curveNeedsConversion, let level = BuiltInDisplay.brightness() else { return }
         curve.learn(level: level, value: currentBrightness)
         lastSynced = scale.level(fraction: curve.value(at: level))
@@ -358,6 +373,7 @@ final class Controller {
         curveNeedsConversion = false
         defaults.set(true, forKey: Keys.curveOnDimmingScale)
         lastSynced = nil
+        wake()
     }
 
     /// Converts a curve from before the dimmed range, so every learned point keeps its hardware level.
@@ -382,7 +398,10 @@ final class Controller {
         switcher?.cancel()
         switcher = Task {
             await switchInput(to: input)
-            if !Task.isCancelled { switcher = nil }
+            if !Task.isCancelled {
+                switcher = nil
+                wake()
+            }
         }
     }
 
@@ -556,32 +575,63 @@ final class Controller {
     /// Registers for the built-in display's brightness notifications, again after each display change,
     /// since the built-in display's ID can change.
     private func observeBuiltInChanges() {
-        BuiltInDisplay.observeChanges { [weak self] in self?.builtInChanged() }
+        hasNotifications = BuiltInDisplay.observeChanges { [weak self] in self?.builtInChanged() }
     }
 
-    /// Reacts at once to a DisplayServices brightness notification and runs a sync tick.
-    /// Polling in `runSyncLoop()` stays as a fallback when the private symbol is missing.
+    /// Wakes the sync loop so it reacts at once to a DisplayServices brightness notification.
     private func builtInChanged() {
-        fastPollingUntil = .now + .seconds(1)
-        Task { await syncTick() }
+        wake()
     }
 
-    /// Polls four times a second, and twenty times a second for a second after the built-in
-    /// brightness changes. Notifications make the display react at once, and this poll stays
-    /// as a fallback for when the private DisplayServices symbol is missing.
+    /// Wakes the sync loop to tick at once, without losing requests that arrive mid-tick.
+    private func wake() {
+        wakeRequested = true
+        nap?.cancel()
+    }
+
+    /// Cancels the current nap so the loop recomputes its wait without ticking immediately.
+    private func reschedule() {
+        napIsStale = true
+        nap?.cancel()
+    }
+
+    /// How long the sync loop waits before its next tick. With notifications, idle stays quiet
+    /// while keeping a slow poll for brightness keys and the 5-second input check.
+    private func napDuration() -> Duration {
+        guard hasNotifications else {
+            return .milliseconds(ContinuousClock.now < fastPollingUntil ? 50 : 250)
+        }
+        if !follow || needsInputChoice {
+            return .seconds(60)
+        }
+        if display != nil, lastSynced == nil, currentInput == thisInput.rawValue, switcher == nil {
+            return .milliseconds(250)
+        }
+        let untilCheck = min(max(nextInputCheck.timeIntervalSinceNow, 0.25), 1.0)
+        return .seconds(untilCheck)
+    }
+
+    /// Drives `syncTick()` on demand when woken, or after `napDuration()` when idle.
     private func runSyncLoop() async {
         while !Task.isCancelled {
-            let fast = ContinuousClock.now < fastPollingUntil
-            try? await Task.sleep(for: .milliseconds(fast ? 50 : 250))
+            if !wakeRequested {
+                napIsStale = false
+                let duration = napDuration()
+                let nap = Task<Void, Never> {
+                    try? await Task.sleep(for: duration, tolerance: duration / 10)
+                }
+                self.nap = nap
+                await nap.value
+                self.nap = nil
+                if napIsStale, !wakeRequested { continue }
+            }
+            wakeRequested = false
             await syncTick()
         }
     }
 
     /// Copies the built-in panel's brightness through the curve while the display shows this Mac.
     private func syncTick() async {
-        guard !isTicking else { return }
-        isTicking = true
-        defer { isTicking = false }
         guard follow, !isDragging, !needsInputChoice, switcher == nil, let level = BuiltInDisplay.brightness() else { return }
         if level != lastBuiltIn {
             lastBuiltIn = level

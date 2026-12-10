@@ -39,25 +39,26 @@ enum BuiltInDisplay {
     }
 
     /// Registers a handler for built-in brightness changes so sync reacts at once.
-    /// Skips registration when the private symbols or a built-in panel are missing, leaving polling as the fallback.
+    /// Returns true when registration succeeded; otherwise polling stays as the fallback.
     @MainActor
-    static func observeChanges(_ handler: @escaping @MainActor () -> Void) {
-        guard let register = symbols.register, let unregister = symbols.unregister else { return }
+    @discardableResult
+    static func observeChanges(_ handler: @escaping @MainActor () -> Void) -> Bool {
+        guard let register = symbols.register, let unregister = symbols.unregister else { return false }
         let observer = UnsafeRawPointer(bitPattern: 1)
         if let previous = observedDisplay {
             _ = unregister(previous, observer)
             observedDisplay = nil
         }
         onChange = handler
-        guard let id = activeBuiltInID() else { return }
+        guard let id = activeBuiltInID() else { return false }
         let callback: CFNotificationCallback = { _, _, _, _, _ in
             Task { @MainActor in
                 BuiltInDisplay.onChange?()
             }
         }
-        if register(id, observer, callback) == 0 {
-            observedDisplay = id
-        }
+        guard register(id, observer, callback) == 0 else { return false }
+        observedDisplay = id
+        return true
     }
 
     private static func activeBuiltInID() -> CGDirectDisplayID? {
